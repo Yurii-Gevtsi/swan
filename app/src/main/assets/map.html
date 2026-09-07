@@ -325,7 +325,7 @@
                 marker.bindTooltip(isUk ? city.uk : city.en, {
                     permanent: true,
                     direction: 'right',
-                    offset: [6, 0],
+                    offset: [42, -8],
                     className: 'city-label',
                     interactive: false
                 });
@@ -564,10 +564,55 @@
         }
 
         function markerIconSize(event, radius, isSelected) {
+            if (isWildberriesEvent(event) && currentZoomSteps() < 3) {
+                var wildberriesSize = Math.round(radius * 3.6);
+                return Math.max(24, Math.min(40, wildberriesSize + (isSelected ? 3 : 0)));
+            }
+            if (hasCustomMarker(event)) {
+                var customSize = Math.round(radius * 4.8);
+                return Math.max(36, Math.min(68, customSize + (isSelected ? 4 : 0)));
+            }
             var minimum = event.isSbsShadowFleetItem ? 14 : 18;
             var maximum = event.isSbsShadowFleetItem ? 22 : 36;
             var size = Math.round(radius * (event.isSbsShadowFleetItem ? 3.2 : 3.4));
             return Math.max(minimum, Math.min(maximum, size + (isSelected ? 3 : 0)));
+        }
+
+        function isDamagedShipEvent(event) {
+            return event.category === "MARITIME_ASSET_DISRUPTION" ||
+                event.category === "NAVAL_VESSEL_DAMAGE" ||
+                event.category === "NAVAL_VESSEL_LOSS" ||
+                event.category === "SHADOW_FLEET_DISRUPTION";
+        }
+
+        function isDamagedFuelInfrastructureEvent(event) {
+            return event.category === "FUEL_SUPPLY_DISRUPTION" ||
+                event.category === "ENERGY_EXPORT_DISRUPTION";
+        }
+
+        function isWildberriesEvent(event) {
+            return (event.titleUk || "").toLowerCase().includes("wildberries") ||
+                (event.titleEn || "").toLowerCase().includes("wildberries");
+        }
+
+        function hasCustomMarker(event) {
+            return isWildberriesEvent(event) ||
+                isDamagedShipEvent(event) ||
+                isDamagedFuelInfrastructureEvent(event);
+        }
+
+        function eventMarkerImage(event) {
+            if (isWildberriesEvent(event)) return "wildberries_marker_logo_v1.png";
+            if (isDamagedShipEvent(event)) return "loss_ships_flat_v3.png";
+            if (isDamagedFuelInfrastructureEvent(event)) return "loss_fuel_infrastructure_damaged_v3.png";
+            return "fire_marker.png";
+        }
+
+        function clusterMarkerImage(cluster) {
+            var markerImage = eventMarkerImage(cluster.events[0]);
+            return cluster.events.every(function(event) {
+                return eventMarkerImage(event) === markerImage;
+            }) ? markerImage : "fire_marker.png";
         }
 
         function nearbyEventSets(events, thresholdPixels) {
@@ -665,7 +710,7 @@
                 keyboard: false,
                 icon: L.divIcon({
                     className: "event-fire-wrapper",
-                    html: '<div class="event-fire-icon"><img class="event-fire-marker' + (isSelected ? ' selected' : '') + '" src="fire_marker.png" alt="">' +
+                    html: '<div class="event-fire-icon"><img class="event-fire-marker' + (isSelected ? ' selected' : '') + '" src="' + eventMarkerImage(event) + '" alt="">' +
                         (event.hitCount > 1 ? '<span class="event-fire-count">' + event.hitCount + '</span>' : '') +
                         '</div>',
                     iconSize: [iconSize, iconSize],
@@ -684,13 +729,20 @@
 
         function drawClusterMarker(cluster, index) {
             var totalHits = cluster.events.reduce(function(sum, event) { return sum + event.hitCount; }, 0);
-            var size = Math.min(54, 32 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 2.2));
+            var markerImage = clusterMarkerImage(cluster);
+            var isCustomMarkerCluster = markerImage !== "fire_marker.png";
+            var isLowZoomWildberriesCluster = markerImage === "wildberries_marker_logo_v1.png" && currentZoomSteps() < 3;
+            var size = isLowZoomWildberriesCluster
+                ? Math.min(56, 36 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 2.5))
+                : isCustomMarkerCluster
+                    ? Math.min(78, 52 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 3))
+                    : Math.min(54, 32 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 2.2));
             var center = map.layerPointToLatLng(cluster.center);
             var marker = L.marker(center, {
                 keyboard: false,
                 icon: L.divIcon({
                     className: "event-cluster-wrapper",
-                    html: '<div class="event-fire-icon"><img class="event-fire-marker" src="fire_marker.png" alt=""><span class="event-fire-count">' + totalHits + '</span></div>',
+                    html: '<div class="event-fire-icon"><img class="event-fire-marker" src="' + markerImage + '" alt=""><span class="event-fire-count">' + totalHits + '</span></div>',
                     iconSize: [size, size],
                     iconAnchor: [size / 2, size / 2]
                 })
