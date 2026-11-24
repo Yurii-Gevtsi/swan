@@ -46,6 +46,8 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
 
     // Selection States for Details
     val selectedEvent = MutableStateFlow<EventEntity?>(null)
+    private val _selectedEventIcon = MutableStateFlow<String?>(null)
+    val selectedEventIcon: StateFlow<String?> = _selectedEventIcon
     val selectedRegion = MutableStateFlow<RegionEntity?>(null)
     val selectedMaritimeArea = MutableStateFlow<MaritimeAreaEntity?>(null)
     val selectedSource = MutableStateFlow<SourceEntity?>(null)
@@ -146,12 +148,14 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
     fun acceptDisclaimer() = viewModelScope.launch { repository.setAcceptedDisclaimer(true) }
     fun toggleAdFree(disabled: Boolean) = viewModelScope.launch { repository.setAdsDisabled(disabled) }
 
-    fun selectEvent(event: EventEntity) {
+    fun selectEvent(event: EventEntity, iconAsset: String? = null) {
+        _selectedEventIcon.value = iconAsset
         selectedEvent.value = event
     }
 
     fun clearSelectedEvent() {
         selectedEvent.value = null
+        _selectedEventIcon.value = null
     }
 
     fun clearSelectedRegion() {

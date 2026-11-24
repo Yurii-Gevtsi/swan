@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.gysignalstudio.blackswan.data.model.EventEntity
 import com.gysignalstudio.blackswan.ui.localizedPublisher
 import com.gysignalstudio.blackswan.ui.localizedSourceName
@@ -55,6 +56,7 @@ fun EventDetailsScreen(
     val isUk = language == "uk"
 
     val event by viewModel.selectedEvent.collectAsState()
+    val selectedEventIcon by viewModel.selectedEventIcon.collectAsState()
     val sources by viewModel.allSources.collectAsState()
 
     Scaffold(
@@ -88,11 +90,20 @@ fun EventDetailsScreen(
                     .padding(16.dp)
             ) {
                 // Category Banner
-                Box(
+                Row(
                     modifier = Modifier
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    (if (e.isSanctionsAction()) SANCTIONS_MARKER_ASSET else selectedEventIcon)?.let { asset ->
+                        AsyncImage(
+                            model = "file:///android_asset/$asset",
+                            contentDescription = null,
+                            modifier = Modifier.size(if (asset == "fire_marker.png") 36.dp else 72.dp)
+                        )
+                    }
                     Text(
                         text = categoryLabel(e.category, isUk),
                         fontSize = 11.sp,

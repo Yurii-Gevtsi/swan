@@ -83,6 +83,17 @@
             text-align: center;
             white-space: nowrap;
         }
+        .regional-fuel-reading {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            vertical-align: top;
+        }
+        .regional-fuel-reading img {
+            width: 19px;
+            height: 19px;
+            object-fit: contain;
+        }
         /* Zoomed far out the numbers overlap into an unreadable mess, so the
            regional layers show colour only until the user zooms in. */
         .hide-metric-labels .attack-total-label,
@@ -111,6 +122,9 @@
             filter: drop-shadow(0 2px 5px rgba(2, 6, 23, 0.72));
             height: 100%;
             width: 100%;
+        }
+        .event-fire-marker {
+            object-fit: contain;
         }
         .event-fire-marker.selected {
             filter: drop-shadow(0 0 0 rgba(255, 255, 255, 0.95)) drop-shadow(0 3px 7px rgba(2, 6, 23, 0.78));
@@ -390,9 +404,9 @@
             }
         }
 
-        function selectEvent(eventId) {
+        function selectEvent(eventId, markerImage) {
             if (window.AndroidBridge) {
-                window.AndroidBridge.onEventClick(eventId);
+                window.AndroidBridge.onEventClick(eventId, markerImage);
             }
         }
 
@@ -523,8 +537,11 @@
                 // No number card for regions with nothing to report.
                 if (isZero) return;
 
+                var markerLabel = mode === 'fuel'
+                    ? '<span class="regional-fuel-reading"><img src="map_marker_fuel_crisis.png" alt="">' + metric + '</span>'
+                    : metric;
                 var label = L.marker([region.lat, region.lng], {
-                    icon: L.divIcon({ className: 'regional-metric-label', html: metric, iconSize: null, iconAnchor: [18, 12] }),
+                    icon: L.divIcon({ className: 'regional-metric-label', html: markerLabel, iconSize: null, iconAnchor: [18, 12] }),
                     keyboard: false,
                     zIndexOffset: 1000
                 }).addTo(map);
@@ -557,6 +574,12 @@
             return "#ef4444";
         }
 
+        var tankerType = "(?:(?:oil|product|crude(?: oil)?|lng|lpg|gas)\\s+)?tankers?|(?:lng|lpg|gas)\\s+carriers?";
+        var tankerInTitle = new RegExp("\\b(?:" + tankerType + ")\\b", "i");
+        var leadingTankerTitle = new RegExp("^(?:(?:strike|attack)\\s+on\\s+(?:the\\s+)?)?(?:" + tankerType +
+            ")\\b(?!\\s+(?:terminal|port|berth|dock|facility|depot|refinery|pipeline|station)\\b)", "i");
+        var trailingTankerTitle = new RegExp("\\b(?:" + tankerType + ")$", "i");
+
         function markerRadius(event, isSelected) {
             var repeatGrowth = Math.min(8, Math.log(Math.max(1, event.hitCount)) / Math.LN2 * 1.8);
             var base = event.isSbsShadowFleetItem ? 3 : 5;
@@ -568,7 +591,7 @@
                 var wildberriesSize = Math.round(radius * 3.6);
                 return Math.max(24, Math.min(40, wildberriesSize + (isSelected ? 3 : 0)));
             }
-            if (hasCustomMarker(event)) {
+            if (eventMarkerImage(event) !== "fire_marker.png") {
                 var customSize = Math.round(radius * 4.8);
                 return Math.max(36, Math.min(68, customSize + (isSelected ? 4 : 0)));
             }
@@ -590,29 +613,94 @@
                 event.category === "ENERGY_EXPORT_DISRUPTION";
         }
 
+        function isTankerTitle(titleEn, titleUk, maritimeCategory) {
+            var en = titleEn.trim();
+            var describesFacility = /\b(?:terminal|port|berth|dock|facility|depot|refinery|pipeline|station)\b/i.test(en);
+            return leadingTankerTitle.test(en) ||
+                (!describesFacility && (maritimeCategory ? tankerInTitle : trailingTankerTitle).test(en)) ||
+                /^(?:(?:удар по|атака на|ураження)\s+)?(?:(?:нафтов[а-яіїєґ]+|газов[а-яіїєґ]+)\s+)?(?:танкер|газовоз)(?:и|а|ів|у|ах|і|ом)?(?=$|[^\p{L}])/iu.test(titleUk.trim());
+        }
+
         function isWildberriesEvent(event) {
             return (event.titleUk || "").toLowerCase().includes("wildberries") ||
                 (event.titleEn || "").toLowerCase().includes("wildberries");
         }
 
-        function hasCustomMarker(event) {
-            return isWildberriesEvent(event) ||
-                isDamagedShipEvent(event) ||
-                isDamagedFuelInfrastructureEvent(event);
-        }
-
         function eventMarkerImage(event) {
+            if (event.isSanctionsAction) return "map_marker_sanctions.png";
             if (isWildberriesEvent(event)) return "wildberries_marker_logo_v1.png";
-            if (isDamagedShipEvent(event)) return "loss_ships_flat_v3.png";
+            var titleEn = event.titleEn || "";
+            var titleUk = event.titleUk || "";
+            var title = titleEn + " " + titleUk;
+            var scope = event.eventScope;
+            var category = event.category;
+            if (/\bozon\b/i.test(title)) return "legend/ozon.webp";
+            if (event.assetId === "asset_crimean_bridge" ||
+                /\b(?:crimean|kerch) bridge\b/i.test(titleEn) ||
+                /(?:кримськ|керченськ)[а-яіїєґ]*\s+(?:міст|мост[а-яіїєґ]*)/iu.test(titleUk)) {
+                return "map_marker_crimean_bridge.png";
+            }
+            if (scope !== "PORT_INFRASTRUCTURE" && isDamagedShipEvent(event)) {
+                if (event.assetId === "asset_ru_navy_moskva" ||
+                    /\bcruiser\s+["“]?(?:moskva|moscow)\b|\bmoskva\s+(?:missile\s+)?cruiser\b/i.test(titleEn) ||
+                    /крейсер[а-яіїєґ]*\s+[«"]?москва/iu.test(titleUk)) {
+                    return "map_marker_moskva.png";
+                }
+                // An anti-submarine surface ship is a warship, not a submarine.
+                var vesselTitleEn = titleEn.replace(/\banti[- ]?submarine\b/gi, "");
+                if (/\bsubmarines?\b/i.test(vesselTitleEn) ||
+                    /підводн[а-яіїєґ]*\s+(?:чов[а-яіїєґ]+|субмарин[а-яіїєґ]*)|субмарин[а-яіїєґ]*/iu.test(titleUk)) {
+                    return "map_marker_submarine.png";
+                }
+                if (isTankerTitle(titleEn, titleUk, true)) {
+                    return "map_marker_tanker.png";
+                }
+                var civilianVessel = category === "SHADOW_FLEET_DISRUPTION" ||
+                    /\b(?:civilian ship|cargo ship|container ship|bulk carrier|freighter|tugboat|ferry)\b|суховантаж|контейнеровоз|буксир|пором|вантажн\p{L}*\s+судн/iu.test(title);
+                return civilianVessel ? "map_marker_civilian_vessel.png" : "map_marker_warship_v2.png";
+            }
+            if (/\b(?:bridges?|overpass(?:es)?|viaducts?)\b/i.test(titleEn) ||
+                /(?:^|[^а-яіїєґ])(?:міст|мост(?:у|а|ом|і)|мости|шляхопровід|естакада)(?:$|[^а-яіїєґ])/iu.test(titleUk)) {
+                return "map_marker_bridge.png";
+            }
+            if (/\b(?:drone[ -]?port|drone airport)\b|дронопорт/iu.test(title)) return "legend/droneport.webp";
+            if (scope === "MILITARY_AVIATION" || scope === "MILITARY_TRANSPORT_AVIATION" ||
+                /\b(?:airfields?|airbases?|air base|aerodromes?|airports?)\b/i.test(titleEn) ||
+                /аеродром|авіабаз|аеропорт/iu.test(titleUk)) {
+                return "map_marker_airfield.png";
+            }
+            if (isTankerTitle(titleEn, titleUk, scope === "MARITIME")) return "map_marker_tanker.png";
+            if (scope === "MARITIME" || scope === "GLOBAL_SHIPPING") return "map_marker_civilian_vessel.png";
+            if (/\b(?:fuel shortage|fuel crisis|fuel restrictions?)\b|паливн\p{L}*\s+(?:криз|обмежен)|дефіцит\s+пальн/iu.test(title)) return "map_marker_fuel_crisis.png";
+            if (scope === "REGIONAL_INDICATOR" || scope === "ECONOMIC_INDICATOR" ||
+                ["OFFICIAL_STATEMENT", "ECONOMIC_INDICATOR_UPDATE", "CORRECTION", "RETRACTION"].includes(category)) {
+                return "map_marker_information.png";
+            }
+            if (/\b(?:radar|radar station)\b|радіолокаційн|(?:^|[^\p{L}])рлс(?=$|[^\p{L}])/iu.test(title)) return "legend/radar.webp";
+            if (/\b(?:air defen[cs]e|surface-to-air|manpads|electronic warfare|sam system)\b|протиповітрян|зенітн|(?:^|[^\p{L}])(?:ппо|зрк|пзрк|реб)(?=$|[^\p{L}])/iu.test(title)) return "legend/air-defense.webp";
+            if (scope === "PORT_INFRASTRUCTURE" || category === "PORT_LOGISTICS_DISRUPTION" ||
+                /\b(?:seaport|sea port|port infrastructure|berth|quay)\b|морськ\p{L}*\s+порт|портов\p{L}*\s+(?:інфраструктур|термінал)|причал/iu.test(title)) return "legend/port.webp";
             if (isDamagedFuelInfrastructureEvent(event)) return "loss_fuel_infrastructure_damaged_v3.png";
+            if (/\b(?:power station|power plant|substation|power lines?|electrical transformer)\b|електростанц|підстанці|теплоелектро|(?:^|[^\p{L}])(?:тец|тес|дрес|аес|гес|леп)(?=$|[^\p{L}])/iu.test(title)) return "legend/electricity.webp";
+            if (/\b(?:railway|railroad|rail yard|rail station)\b|залізниц|залізничн|локомотивн\p{L}*\s+депо/iu.test(title)) return "legend/railway.webp";
+            if (/\b(?:chemical (?:plant|factory)|petrochemical (?:plant|factory))\b|хімзавод|хімічн\p{L}*\s+(?:завод|комбінат)/iu.test(title)) return "map_marker_chemical_plant.png";
+            if (/\b(?:distillery|ethanol plant|alcohol plant)\b|спиртзавод|спиртов\p{L}*\s+завод/iu.test(title)) return "map_marker_distillery.png";
+            if (category === "INDUSTRIAL_DISRUPTION" || category === "DEFENSE_INDUSTRIAL_DISRUPTION") return "map_marker_factory.png";
+            if (scope === "AMMUNITION_LOGISTICS" ||
+                /\b(?:military (?:base|unit|site|facility)|(?:ammunition|munitions|missile) (?:depot|storage|arsenal))\b|військов\p{L}*\s+(?:баз|частин|об'єкт|об’єкт|полігон)|арсенал|склад\p{L}*\s+(?:боєприпас|ракет)/iu.test(title)) return "map_marker_military_depot.png";
+            if (scope === "LOGISTICS_ROUTE" ||
+                /\b(?:warehouse|logistics (?:hub|cent(?:er|re))|distribution cent(?:er|re)|data cent(?:er|re)|telecommunications)\b|склад|логістичн|розподільч|дата[- ]центр|телекомунікаці/iu.test(title)) return "legend/logistics.webp";
             return "fire_marker.png";
         }
 
         function clusterMarkerImage(cluster) {
-            var markerImage = eventMarkerImage(cluster.events[0]);
-            return cluster.events.every(function(event) {
-                return eventMarkerImage(event) === markerImage;
-            }) ? markerImage : "fire_marker.png";
+            var images = cluster.events.map(eventMarkerImage);
+            if (images.every(function(image) { return image === images[0]; })) return images[0];
+            if (cluster.events.every(function(event, index) {
+                return event.eventScope === "MARITIME" || isDamagedShipEvent(event) ||
+                    images[index] === "map_marker_tanker.png";
+            })) return "loss_ships_flat_v3.png";
+            return "fire_marker.png";
         }
 
         function nearbyEventSets(events, thresholdPixels) {
@@ -695,6 +783,7 @@
 
         function drawGroupMarker(event, displayPoint) {
             var isSelected = event.id === currentSelectedEventGroupId;
+            var markerImage = eventMarkerImage(event);
             var color = eventColor(event);
             var radius = markerRadius(event, isSelected);
             var iconSize = markerIconSize(event, radius, isSelected);
@@ -710,7 +799,7 @@
                 keyboard: false,
                 icon: L.divIcon({
                     className: "event-fire-wrapper",
-                    html: '<div class="event-fire-icon"><img class="event-fire-marker' + (isSelected ? ' selected' : '') + '" src="' + eventMarkerImage(event) + '" alt="">' +
+                    html: '<div class="event-fire-icon"><img class="event-fire-marker' + (isSelected ? ' selected' : '') + '" src="' + markerImage + '" alt="">' +
                         (event.hitCount > 1 ? '<span class="event-fire-count">' + event.hitCount + '</span>' : '') +
                         '</div>',
                     iconSize: [iconSize, iconSize],
@@ -722,7 +811,7 @@
             hitTarget.bindTooltip((currentIsUk ? event.titleUk : event.titleEn) + (event.hitCount > 1 ? " · " + event.hitCount : ""), { permanent: false });
             hitTarget.on("click", function() {
                 suppressMapClick = true;
-                selectEvent(event.id);
+                selectEvent(event.id, markerImage);
             });
             eventMarkers[event.id] = { layers: layers };
         }

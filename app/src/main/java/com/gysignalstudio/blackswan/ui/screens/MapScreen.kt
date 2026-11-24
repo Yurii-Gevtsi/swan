@@ -48,6 +48,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -78,6 +79,15 @@ private const val MAP_EVENT_CHUNK_SIZE = 75
 private const val SHOW_SCREENSHOT_ADS = true
 
 private enum class RegionalLayer { NONE, FUEL_RESTRICTIONS, BUDGET_STRESS }
+
+internal const val SANCTIONS_MARKER_ASSET = "map_marker_sanctions.png"
+private val sanctionsCategories = setOf(
+    "SANCTIONS_IMPACT", "SHADOW_FLEET_SANCTIONS", "VESSEL_SEIZURE_OR_DETENTION",
+    "VESSEL_DEREGISTRATION", "VESSEL_INSPECTION", "VESSEL_FINE"
+)
+
+internal fun EventEntity.isSanctionsAction(): Boolean =
+    eventScope == "SANCTIONS_ENFORCEMENT" || category in sanctionsCategories
 
 private data class MapMarkerGroup(
     val id: String,
@@ -310,6 +320,7 @@ fun MapScreen(
     var regionalBudgetStressSnapshot by remember { mutableStateOf<RegionalBudgetStressSnapshot?>(null) }
     var mapEventGroupsSnapshot by remember { mutableStateOf<MapEventGroupsSnapshot?>(null) }
     var selectedMapGroupId by remember { mutableStateOf<String?>(null) }
+    val selectedEventIcon by viewModel.selectedEventIcon.collectAsState()
     val activeYear by viewModel.selectedYear.collectAsState()
     val yearScopedAttackTotals = remember(attackTotalsSnapshot, activeYear) {
         val regions = attackTotalsSnapshot?.regions.orEmpty()
@@ -352,7 +363,7 @@ fun MapScreen(
         }
     }
     fun openEventDetails(event: EventEntity) {
-        viewModel.selectEvent(event)
+        viewModel.selectEvent(event, selectedEventIcon)
         if (!adsDisabled) {
             activity?.let(AdMobManager::recordDetailView)
         }
@@ -439,7 +450,7 @@ fun MapScreen(
             selectedMaritimeId = selectedMaritimeArea?.maritimeAreaId,
             isUk = isUk,
             isDarkTheme = isDarkTheme,
-            onEventClick = { groupId ->
+            onEventClick = { groupId, markerImage ->
                 val group = mapMarkerGroups.find { it.id == groupId }
                 if (group != null) {
                     viewModel.clearSelectedRegion()
@@ -448,7 +459,7 @@ fun MapScreen(
                     selectedFuelRegionId = null
                     selectedBudgetRegionId = null
                     selectedMapGroupId = group.id
-                    viewModel.selectEvent(group.representative)
+                    viewModel.selectEvent(group.representative, markerImage)
                 }
             },
             onRegionClick = { regionId ->
@@ -1059,11 +1070,10 @@ fun MapScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(id = R.drawable.fire_marker),
+                            AsyncImage(
+                                model = "file:///android_asset/${selectedEventIcon ?: "fire_marker.png"}",
                                 contentDescription = null,
-                                modifier = Modifier
-                                    .size(18.dp)
+                                modifier = Modifier.size(if (selectedEventIcon == null || selectedEventIcon == "fire_marker.png") 32.dp else 56.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
@@ -1367,33 +1377,79 @@ fun MapScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            LegendIconRow("wildberries_marker_logo_v1.png", "Wildberries")
+                            LegendIconRow("map_marker_airfield.png", if (isUk) "Аеродром" else "Airfield")
+                            LegendIconRow(SANCTIONS_MARKER_ASSET, if (isUk) "Санкції та перевірки" else "Sanctions and inspections")
+                            LegendIconRow("map_marker_fuel_crisis.png", if (isUk) "Паливна криза" else "Fuel crisis")
+                            LegendIconRow("map_marker_information.png", if (isUk) "Інформаційна подія" else "Information event")
+                            LegendIconRow("fire_marker.png", if (isUk) "Інші події" else "Other events")
+                            Spacer(Modifier.height(12.dp))
 
-                        LegendRow(color = Color(0xFFEF4444), label = if (isUk) "Збій енергетичного експорту" else "Energy export disruption")
-                        LegendRow(color = Color(0xFFF97316), label = if (isUk) "\u0423\u0440\u0430\u0436\u0435\u043d\u043d\u044f \u0442\u0456\u043d\u044c\u043e\u0432\u043e\u0433\u043e \u0444\u043b\u043e\u0442\u0443" else "Shadow fleet disruption")
-                        LegendRow(color = Color(0xFF10B981), label = if (isUk) "Логістичний чи портовий збій" else "Port or logistics disruption")
-                        LegendRow(color = Color(0xFF38BDF8), label = if (isUk) "Морська регіональна зона" else "Maritime regional zone")
+                            LegendRow(color = Color(0xFFEF4444), label = if (isUk) "Збій енергетичного експорту" else "Energy export disruption")
+                            LegendRow(color = Color(0xFFF97316), label = if (isUk) "Ураження тіньового флоту" else "Shadow fleet disruption")
+                            LegendRow(color = Color(0xFF10B981), label = if (isUk) "Логістичний чи портовий збій" else "Port or logistics disruption")
+                            LegendRow(color = Color(0xFF38BDF8), label = if (isUk) "Морська регіональна зона" else "Maritime regional zone")
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (isUk) {
+                                    "Усі маркери та зони відображають узагальнені й неточні координати з міркувань безпеки."
+                                } else {
+                                    "All boundaries and zones represent generalized and inaccurate locations for security purposes."
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 16.sp
+                            )
 
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Divider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Text(
-                            text = if (isUk) {
-                                "Усі маркери та зони відображають узагальнені й неточні координати з міркувань безпеки."
-                            } else {
-                                "All boundaries and zones represent generalized and inaccurate locations for security purposes."
-                            },
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 16.sp
-                        )
+                            Spacer(Modifier.height(16.dp))
+                            Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (isUk) "Типи маркерів" else "Marker types",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            LegendIconRow("loss_fuel_infrastructure_damaged_v3.png", if (isUk) "Нафтогазова інфраструктура" else "Oil and gas infrastructure")
+                            LegendIconRow("map_marker_warship_v2.png", if (isUk) "Військовий корабель" else "Warship")
+                            LegendIconRow("map_marker_civilian_vessel.png", if (isUk) "Цивільне судно / тіньовий флот" else "Civilian vessel / shadow fleet")
+                            LegendIconRow("map_marker_tanker.png", if (isUk) "Нафтовий або газовий танкер" else "Oil or gas tanker")
+                            LegendIconRow("map_marker_submarine.png", if (isUk) "Підводний човен" else "Submarine")
+                            LegendIconRow("map_marker_moskva.png", if (isUk) "Крейсер «Москва»" else "Cruiser Moskva")
+                            LegendIconRow("map_marker_bridge.png", if (isUk) "Міст" else "Bridge")
+                            LegendIconRow("map_marker_crimean_bridge.png", if (isUk) "Кримський міст" else "Crimean Bridge")
+                            LegendIconRow("legend/electricity.webp", if (isUk) "Енергетика" else "Electric power")
+                            LegendIconRow("legend/railway.webp", if (isUk) "Залізниця" else "Railway")
+                            LegendIconRow("legend/port.webp", if (isUk) "Порт" else "Port")
+                            LegendIconRow("legend/logistics.webp", if (isUk) "Логістичний центр" else "Logistics centre")
+                            LegendIconRow("legend/ozon.webp", "Ozon")
+                            LegendIconRow("map_marker_military_depot.png", if (isUk) "Військові об’єкти та склади" else "Military sites and depots")
+                            LegendIconRow("legend/droneport.webp", if (isUk) "Дронопорт" else "Droneport")
+                            LegendIconRow("legend/radar.webp", if (isUk) "Радіолокаційна станція" else "Radar station")
+                            LegendIconRow("legend/air-defense.webp", if (isUk) "Протиповітряна оборона" else "Air defense")
+                            LegendIconRow("map_marker_factory.png", if (isUk) "Промислові підприємства" else "Industrial facilities")
+                            LegendIconRow("map_marker_chemical_plant.png", if (isUk) "Хімічний завод" else "Chemical plant")
+                            LegendIconRow("map_marker_distillery.png", if (isUk) "Спиртзавод" else "Distillery")
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LegendIconRow(asset: String, label: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = "file:///android_asset/$asset",
+            contentDescription = null,
+            modifier = Modifier.size(36.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -1419,10 +1475,13 @@ fun LegendRow(color: Color, label: String) {
 @com.squareup.moshi.JsonClass(generateAdapter = true)
 data class MapEventDto(
     val id: String,
+    val assetId: String?,
     val lat: Double,
     val lng: Double,
     val hitCount: Int,
     val category: String,
+    val eventScope: String,
+    val isSanctionsAction: Boolean,
     val titleEn: String,
     val titleUk: String,
     val isSbsShadowFleetItem: Boolean,
@@ -1468,7 +1527,7 @@ private fun LeafletMapView(
     selectedMaritimeId: String?,
     isUk: Boolean,
     isDarkTheme: Boolean,
-    onEventClick: (String) -> Unit,
+    onEventClick: (String, String) -> Unit,
     onRegionClick: (String) -> Unit,
     onMaritimeAreaClick: (String) -> Unit,
     onAggregateRegionClick: (String) -> Unit,
@@ -1491,10 +1550,13 @@ private fun LeafletMapView(
             val event = group.representative
             MapEventDto(
                 group.id,
+                event.assetId,
                 event.lat,
                 event.lng,
                 group.hitCount,
                 event.category,
+                event.eventScope,
+                event.isSanctionsAction(),
                 event.titleEn,
                 event.titleUk,
                 event.category == "SHADOW_FLEET_DISRUPTION",
@@ -1591,9 +1653,13 @@ private fun LeafletMapView(
                 }
 
                 addJavascriptInterface(object {
+                    private val markerFileName = Regex("(?:[a-z0-9_]+[.]png|legend/[a-z0-9-]+[.]webp)")
+
                     @android.webkit.JavascriptInterface
-                    fun onEventClick(eventId: String) {
-                        eventClickHandler(eventId)
+                    fun onEventClick(eventId: String, markerImage: String) {
+                        if (markerFileName.matches(markerImage)) {
+                            post { eventClickHandler(eventId, markerImage) }
+                        }
                     }
 
                     @android.webkit.JavascriptInterface
