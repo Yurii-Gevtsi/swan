@@ -3,7 +3,6 @@ package com.gysignalstudio.blackswan
 import com.gysignalstudio.blackswan.data.model.FuelRestrictionsSnapshot
 import com.gysignalstudio.blackswan.data.model.RegionalBudgetStressSnapshot
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,13 +10,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The fuel and budget layers as the app reads them (same Moshi setup as AssetDataLoader).
+ * The fuel and budget layers as the app reads them (same Moshi setup as AssetDataLoader:
+ * generated adapters only, as in release builds).
  * AssetDataLoader returns null on a parse error, so a layer the model cannot read would
  * silently vanish from the map: these tests read the bundled files themselves.
  */
 class EconomicLayersParseTest {
 
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi = Moshi.Builder().build()
 
     private fun asset(name: String): String =
         listOf(File("src/main/assets", name), File("app/src/main/assets", name))

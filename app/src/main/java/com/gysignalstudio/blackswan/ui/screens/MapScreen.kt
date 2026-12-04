@@ -51,7 +51,6 @@ import coil.compose.AsyncImage
 import org.json.JSONArray
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import com.gysignalstudio.blackswan.data.local.AssetDataLoader
 import com.gysignalstudio.blackswan.data.local.MapEventGroupDefinition
 import com.gysignalstudio.blackswan.data.local.MapEventGroupsSnapshot
@@ -1863,7 +1862,7 @@ private fun LeafletMapView(
     onZoomActionConsumed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val moshi = remember { Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build() }
+    val moshi = remember { Moshi.Builder().build() } // generated adapters only, as in AssetDataLoader
     val eventsAdapter = remember { moshi.adapter<List<MapEventDto>>(Types.newParameterizedType(List::class.java, MapEventDto::class.java)) }
     val regionsAdapter = remember { moshi.adapter<List<MapRegionDto>>(Types.newParameterizedType(List::class.java, MapRegionDto::class.java)) }
     val maritimeAdapter = remember { moshi.adapter<List<MapMaritimeDto>>(Types.newParameterizedType(List::class.java, MapMaritimeDto::class.java)) }

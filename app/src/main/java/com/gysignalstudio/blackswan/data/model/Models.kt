@@ -96,6 +96,9 @@ enum class Severity {
 
 // --- ROOM ENTITIES ---
 
+// Also the JSON record of osint_events.json: a generated adapter, so release builds
+// (R8 renames fields) parse it exactly like debug builds.
+@com.squareup.moshi.JsonClass(generateAdapter = true)
 @Entity(tableName = "events")
 data class EventEntity(
     @PrimaryKey val id: String,
@@ -190,6 +193,8 @@ data class MaritimeAssetEntity(
     val sources: String
 )
 
+// Also the JSON record of wikipedia_citation_sources.json (generated adapter, see EventEntity).
+@com.squareup.moshi.JsonClass(generateAdapter = true)
 @Entity(tableName = "sources")
 data class SourceEntity(
     @PrimaryKey val sourceId: String,

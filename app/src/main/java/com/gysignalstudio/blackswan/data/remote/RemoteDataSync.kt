@@ -5,7 +5,6 @@ import android.util.Log
 import com.gysignalstudio.blackswan.data.local.AssetDataLoader
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -36,11 +35,8 @@ object RemoteDataSync {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 30_000
 
-    private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
-    }
+    // Generated adapters only, as in AssetDataLoader.
+    private val moshi: Moshi by lazy { Moshi.Builder().build() }
 
     fun fetchManifest(): RemoteDataManifest {
         val json = fetchText(BASE_URL + MANIFEST_NAME)

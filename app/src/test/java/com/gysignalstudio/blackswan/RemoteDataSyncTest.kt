@@ -3,14 +3,13 @@ package com.gysignalstudio.blackswan
 import com.gysignalstudio.blackswan.data.local.AssetDataLoader
 import com.gysignalstudio.blackswan.data.remote.RemoteDataManifest
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteDataSyncTest {
 
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi = Moshi.Builder().build()
 
     @Test
     fun `manifest json parses into RemoteDataManifest`() {

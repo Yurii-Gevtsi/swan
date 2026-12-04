@@ -12,7 +12,6 @@ import com.gysignalstudio.blackswan.data.model.LossTotalsSnapshot
 import com.gysignalstudio.blackswan.data.model.SourceEntity
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 @JsonClass(generateAdapter = true)
 data class EventImportSnapshot(
@@ -69,11 +68,9 @@ object AssetDataLoader {
     private const val SPECIAL_OPERATIONS_ASSET = "special_events_2022_2025.json"
     private const val LOSS_TOTALS_ASSET = "loss_totals.json"
 
-    private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
-    }
+    // Generated adapters only (@JsonClass): no reflective fallback, so a class without one
+    // fails in debug builds and tests instead of breaking silently under R8.
+    private val moshi: Moshi by lazy { Moshi.Builder().build() }
 
     /** Directory holding data files downloaded from hosting; they override bundled assets. */
     fun syncedDataDir(context: Context): File = File(context.filesDir, SYNCED_DATA_DIR)

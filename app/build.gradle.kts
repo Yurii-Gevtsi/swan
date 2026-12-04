@@ -44,7 +44,7 @@ android {
       buildConfigField("String", "ADMOB_BANNER_ID", "\"ca-app-pub-7156983977329719/5492229314\"")
       buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"ca-app-pub-7156983977329719/5102035437\"")
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       if (hasReleaseSigning) {
         signingConfig = signingConfigs.getByName("release")
@@ -102,7 +102,7 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.moshi.kotlin)
+  implementation(libs.moshi) // generated adapters only (ksp codegen below), no kotlin-reflect
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

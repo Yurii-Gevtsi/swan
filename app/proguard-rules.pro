@@ -1,21 +1,15 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# R8 rules for the release build (isMinifyEnabled = true in build.gradle.kts).
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# What already keeps itself, so no rules are needed here:
+# - JSON models: every class read or written with Moshi has a generated adapter
+#   (@JsonClass(generateAdapter = true), ksp codegen); Moshi and the codegen ship the
+#   rules that keep those adapters. The app's Moshi has no reflective fallback, and
+#   BundledDataCodegenTest fails if a model loses its generated adapter.
+# - The map page's JavaScript bridge (MapScreen, addJavascriptInterface): its methods
+#   carry @JavascriptInterface, which the default proguard-android-optimize.txt keeps.
+# - Room, AdMob, Compose and AndroidX ship their own consumer rules.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Readable crash reports: keep line numbers, hide the original source file names.
+# Play Console de-obfuscates them with the mapping.txt bundled in the uploaded AAB.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
