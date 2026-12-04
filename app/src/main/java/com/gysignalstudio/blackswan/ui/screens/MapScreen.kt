@@ -1,7 +1,6 @@
 ﻿package com.gysignalstudio.blackswan.ui.screens
 
 import androidx.compose.animation.*
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -34,7 +34,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +48,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import org.json.JSONArray
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -62,12 +62,16 @@ import com.gysignalstudio.blackswan.data.model.RegionAttackTotal
 import com.gysignalstudio.blackswan.data.model.RegionAttackTotalsSnapshot
 import com.gysignalstudio.blackswan.data.model.FuelRestrictionRegion
 import com.gysignalstudio.blackswan.data.model.FuelRestrictionsSnapshot
+import com.gysignalstudio.blackswan.data.model.FuelRestrictionState
 import com.gysignalstudio.blackswan.data.model.RegionalBudgetStress
 import com.gysignalstudio.blackswan.data.model.RegionalBudgetStressSnapshot
 import com.gysignalstudio.blackswan.ads.AdMobBanner
 import com.gysignalstudio.blackswan.ads.AdMobManager
-import com.gysignalstudio.blackswan.R
 import com.gysignalstudio.blackswan.ui.viewmodel.OsintViewModel
+import com.gysignalstudio.blackswan.ui.viewmodel.Day
+import com.gysignalstudio.blackswan.ui.viewmodel.PeriodFilter
+import com.gysignalstudio.blackswan.ui.viewmodel.label
+import com.gysignalstudio.blackswan.ui.viewmodel.monthName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -80,11 +84,23 @@ private const val SHOW_SCREENSHOT_ADS = true
 
 private enum class RegionalLayer { NONE, FUEL_RESTRICTIONS, BUDGET_STRESS }
 
+private enum class AzovVesselType(val titleUk: String, val titleEn: String) {
+    TANKER("Танкери", "Tankers"),
+    NAVAL("Бойові судна", "Naval vessels"),
+    SHADOW("Тіньовий флот", "Shadow fleet")
+}
+
+private val tankerTitleEn = Regex("""\btankers?\b""", RegexOption.IGNORE_CASE)
+private val tankerTitleUk = Regex("танкер|газовоз", RegexOption.IGNORE_CASE)
+
 internal const val SANCTIONS_MARKER_ASSET = "map_marker_sanctions.png"
 private val sanctionsCategories = setOf(
     "SANCTIONS_IMPACT", "SHADOW_FLEET_SANCTIONS", "VESSEL_SEIZURE_OR_DETENTION",
     "VESSEL_DEREGISTRATION", "VESSEL_INSPECTION", "VESSEL_FINE"
 )
+
+/** The earliest year in the event data (February 2022). */
+private const val FIRST_DATA_YEAR = 2022
 
 internal fun EventEntity.isSanctionsAction(): Boolean =
     eventScope == "SANCTIONS_ENFORCEMENT" || category in sanctionsCategories
@@ -93,14 +109,58 @@ private data class MapMarkerGroup(
     val id: String,
     val representative: EventEntity,
     val occurrences: List<EventEntity>,
-    val countOverride: Int? = null,
-    val isCountAggregate: Boolean = false
+    val records: List<EventEntity> = occurrences,
+    val isCountAggregate: Boolean = false,
+    val reportedVesselCount: Int? = null,
+    val reportSourceUrl: String? = null,
+    val reportNoteUk: String? = null,
+    val reportNoteEn: String? = null,
+    val groupingBasis: String? = null,
+    val markerIcon: String? = null,
+    val allRecordsVisible: Boolean = true,
+    val azovVesselType: AzovVesselType? = null,
+    val azovDailyReports: List<MapMarkerGroup> = emptyList()
 ) {
-    val hitCount: Int get() = countOverride ?: occurrences.size
+    /** Curated type and topic groups hold different objects, so they count records, not dates. */
+    val countsRecords: Boolean get() = groupingBasis == "curated_type" || groupingBasis == "curated_topic"
+
+    val hitCount: Int get() = when {
+        azovVesselType != null -> records.size
+        allRecordsVisible -> reportedVesselCount ?: occurrences.size
+        else -> occurrences.size
+    }
+}
+
+private fun MapMarkerGroup.azovType(): AzovVesselType? {
+    if (representative.isSanctionsAction()) return null
+    if (records.any { it.maritimeAreaId != "azov_sea_general" }) return null
+    if (isCountAggregate) {
+        return AzovVesselType.SHADOW.takeIf { representative.titleEn.endsWith(" · Sea of Azov") }
+    }
+    return when (representative.category) {
+        "SHADOW_FLEET_DISRUPTION", "MARITIME_ASSET_DISRUPTION", "NAVAL_VESSEL_DAMAGE", "NAVAL_VESSEL_LOSS" -> when {
+            tankerTitleEn.containsMatchIn(representative.titleEn) ||
+                tankerTitleUk.containsMatchIn(representative.titleUk) -> AzovVesselType.TANKER
+            representative.category == "SHADOW_FLEET_DISRUPTION" -> AzovVesselType.SHADOW
+            representative.eventScope == "MILITARY_ASSET" ||
+                representative.category.startsWith("NAVAL_VESSEL_") -> AzovVesselType.NAVAL
+            else -> null
+        }
+        else -> null
+    }
 }
 
 private fun eventTitleScore(event: EventEntity): Int =
     event.titleUk.length * 2 + event.titleEn.length + event.sources.count { it == ',' }
+
+private fun markerOccurrences(records: List<EventEntity>, countsRecords: Boolean): List<EventEntity> =
+    if (countsRecords) {
+        records.sortedByDescending(EventEntity::date)
+    } else {
+        records.groupBy(EventEntity::date).values
+            .map { sameDay -> sameDay.maxBy(::eventTitleScore) }
+            .sortedByDescending(EventEntity::date)
+    }
 
 private fun buildMapMarkerGroups(
     events: List<EventEntity>,
@@ -112,40 +172,31 @@ private fun buildMapMarkerGroups(
         val visibleEvents = definition.eventIds.mapNotNull(eventsById::get)
         if (visibleEvents.isEmpty()) return@mapNotNull null
         consumedIds += visibleEvents.map(EventEntity::id)
-        val isCountAggregate = definition.aggregationType == "UNNAMED_SHADOW_FLEET_COUNT"
-        val representativeSource = visibleEvents.maxBy(::eventTitleScore)
-        val representative = if (isCountAggregate) {
-            representativeSource.copy(
-                titleUk = definition.titleUk,
-                titleEn = definition.titleEn,
-                approximateLocationLabelUk = definition.titleUk.substringAfter("вЂ”").trim(),
-                approximateLocationLabelEn = definition.titleEn.substringAfter("вЂ”").trim(),
-                lat = definition.lat,
-                lng = definition.lng
-            )
-        } else {
-            representativeSource.copy(
-                titleUk = definition.titleUk,
-                titleEn = definition.titleEn,
-                lat = definition.lat,
-                lng = definition.lng
-            )
-        }
-        val occurrences = if (isCountAggregate) {
-            listOf(representative)
-        } else {
-            visibleEvents
-                .groupBy(EventEntity::date)
-                .values
-                .map { sameDay -> sameDay.maxBy(::eventTitleScore) }
-                .sortedByDescending(EventEntity::date)
-        }
+        // Period reports and their derived placeholders remain searchable in the library.
+        if (definition.aggregationType == "PERIOD_REPORT") return@mapNotNull null
+        val isCountAggregate = definition.aggregationType == "VESSEL_DAY"
+        val representativeSource = eventsById[definition.representativeEventId] ?: visibleEvents.maxBy(::eventTitleScore)
+        val representative = representativeSource.copy(
+            titleUk = definition.titleUk,
+            titleEn = definition.titleEn,
+            lat = definition.lat,
+            lng = definition.lng
+        )
+        val countsRecords = definition.groupingBasis == "curated_type" || definition.groupingBasis == "curated_topic"
+        val occurrences = markerOccurrences(visibleEvents, countsRecords)
         MapMarkerGroup(
             id = definition.id,
             representative = representative,
             occurrences = occurrences,
-            countOverride = if (isCountAggregate) visibleEvents.size else null,
-            isCountAggregate = isCountAggregate
+            records = visibleEvents,
+            isCountAggregate = isCountAggregate,
+            reportedVesselCount = definition.reportedVesselCount,
+            reportSourceUrl = definition.reportSourceUrl,
+            reportNoteUk = definition.reportNoteUk,
+            reportNoteEn = definition.reportNoteEn,
+            groupingBasis = definition.groupingBasis,
+            markerIcon = definition.markerIcon,
+            allRecordsVisible = visibleEvents.size == definition.eventIds.size
         )
     }.toMutableList()
 
@@ -158,7 +209,39 @@ private fun buildMapMarkerGroups(
                 occurrences = listOf(event)
             )
         }
-    return groups
+    val byAzovType = groups.flatMap { group ->
+        val (azov, elsewhere) = group.records.partition { it.maritimeAreaId == "azov_sea_general" }
+        if (group.isCountAggregate || azov.isEmpty() || elsewhere.isEmpty()) return@flatMap listOf(group)
+        val azovGroup = group.copy(
+            representative = azov.maxBy(::eventTitleScore),
+            records = azov
+        )
+        if (azovGroup.azovType() == null) return@flatMap listOf(group)
+        listOf(
+            azovGroup,
+            group.copy(
+                representative = elsewhere.maxBy(::eventTitleScore),
+                occurrences = markerOccurrences(elsewhere, group.countsRecords),
+                records = elsewhere
+            )
+        )
+    }.groupBy { it.azovType() }
+    return byAzovType[null].orEmpty() + AzovVesselType.entries.mapNotNull { type ->
+        val members = byAzovType[type] ?: return@mapNotNull null
+        val records = members.flatMap { it.records }.sortedByDescending(EventEntity::date)
+        MapMarkerGroup(
+            id = "azov_vessels_${type.name.lowercase()}",
+            representative = records.first().copy(
+                titleUk = "${type.titleUk} · Азовське море",
+                titleEn = "${type.titleEn} · Sea of Azov",
+                lat = 46.15,
+                lng = 36.45
+            ),
+            occurrences = records,
+            azovVesselType = type,
+            azovDailyReports = members.filter { it.isCountAggregate }
+        )
+    }
 }
 
 private fun String.escapeForSingleQuotedJavaScript(): String =
@@ -250,6 +333,54 @@ private fun RegionalIndicatorCard(
     }
 }
 
+/** One earlier state of a region in an economic layer, as the region card lists it. */
+private data class RegionHistoryLine(val date: String, val headline: String, val details: String, val sourceUrl: String)
+
+/** The region's earlier recorded states, latest first, like the dates of the attack-totals card. */
+@Composable
+private fun RegionHistorySection(
+    isUk: Boolean,
+    lines: List<RegionHistoryLine>,
+    uriHandler: androidx.compose.ui.platform.UriHandler
+) {
+    if (lines.isEmpty()) return
+    Text(
+        text = if (isUk) "Історія" else "History",
+        color = MaterialTheme.colorScheme.onSurface,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 14.dp)
+    )
+    lines.forEach { line ->
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            Text(
+                text = if (line.headline.isBlank()) line.date else "${line.date}  ${line.headline}",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (line.details.isNotBlank()) {
+                Text(line.details, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+            }
+            if (line.sourceUrl.isNotBlank()) {
+                Text(
+                    text = if (isUk) "Джерело" else "Source",
+                    color = Color(0xFF60A5FA),
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { uriHandler.openUri(line.sourceUrl) }.padding(top = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun fuelHistoryHeadline(state: FuelRestrictionState, isUk: Boolean): String {
+    val parts = mutableListOf(if (isUk) "індекс ${state.severity}" else "severity ${state.severity}")
+    state.gasolineLimitLiters?.let { parts += if (isUk) "бензин ${it.toInt()} л" else "gasoline ${it.toInt()} L" }
+    state.dieselLimitLiters?.let { parts += if (isUk) "дизель ${it.toInt()} л" else "diesel ${it.toInt()} L" }
+    return parts.joinToString(" · ")
+}
+
 @Composable
 private fun DismissibleBottomPanel(
     dismissKey: Any,
@@ -321,39 +452,34 @@ fun MapScreen(
     var mapEventGroupsSnapshot by remember { mutableStateOf<MapEventGroupsSnapshot?>(null) }
     var selectedMapGroupId by remember { mutableStateOf<String?>(null) }
     val selectedEventIcon by viewModel.selectedEventIcon.collectAsState()
-    val activeYear by viewModel.selectedYear.collectAsState()
-    val yearScopedAttackTotals = remember(attackTotalsSnapshot, activeYear) {
-        val regions = attackTotalsSnapshot?.regions.orEmpty()
-        val year = activeYear
-        if (year == null) {
-            regions.map { region ->
-                region.copy(dates = region.dates.sortedByDescending { it.date })
-            }
-        } else {
-            regions.mapNotNull { region ->
-                val dates = region.dates
-                    .filter { it.date.startsWith("$year-") }
-                    .sortedByDescending { it.date }
-                if (dates.isEmpty()) {
-                    null
-                } else {
-                    region.copy(
-                        attackCount = dates.size,
-                        targetCount = dates.sumOf { it.targetCount },
-                        dates = dates
-                    )
-                }
+    val activePeriod by viewModel.selectedPeriod.collectAsState()
+    // Attack days counted within the chosen period, so the layer agrees with the markers shown.
+    val periodScopedAttackTotals = remember(attackTotalsSnapshot, activePeriod) {
+        attackTotalsSnapshot?.regions.orEmpty().mapNotNull { region ->
+            val dates = region.dates
+                .filter { activePeriod.contains(it.date) }
+                .sortedByDescending { it.date }
+            if (dates.isEmpty()) {
+                null
+            } else {
+                region.copy(
+                    attackCount = dates.size,
+                    targetCount = dates.sumOf { it.targetCount },
+                    dates = dates
+                )
             }
         }
     }
-    val yearAllowsCurrentRegionalReports = activeYear == null || activeYear == "2026"
-    val yearScopedFuelRestrictions = if (yearAllowsCurrentRegionalReports) fuelRestrictionsSnapshot?.regions.orEmpty() else emptyList()
-    val yearScopedBudgetStress = if (yearAllowsCurrentRegionalReports) regionalBudgetStressSnapshot?.regions.orEmpty() else emptyList()
-    val selectedAttackTotal = yearScopedAttackTotals.find {
+    // Fuel and budget layers are a snapshot of one moment: shown for periods that include its year.
+    fun showsSnapshot(asOf: String?): Boolean =
+        asOf?.take(4)?.toIntOrNull()?.let(activePeriod::overlapsYear) ?: true
+    val periodScopedFuelRestrictions = if (showsSnapshot(fuelRestrictionsSnapshot?.asOf)) fuelRestrictionsSnapshot?.regions.orEmpty() else emptyList()
+    val periodScopedBudgetStress = if (showsSnapshot(regionalBudgetStressSnapshot?.asOf)) regionalBudgetStressSnapshot?.regions.orEmpty() else emptyList()
+    val selectedAttackTotal = periodScopedAttackTotals.find {
         it.regionId == selectedAttackTotalRegionId
     }
-    val selectedFuelRestriction = yearScopedFuelRestrictions.find { it.regionId == selectedFuelRegionId }
-    val selectedBudgetStress = yearScopedBudgetStress.find { it.regionId == selectedBudgetRegionId }
+    val selectedFuelRestriction = periodScopedFuelRestrictions.find { it.regionId == selectedFuelRegionId }
+    val selectedBudgetStress = periodScopedBudgetStress.find { it.regionId == selectedBudgetRegionId }
     val context = LocalContext.current
     val activity = context as? Activity
     val uriHandler = LocalUriHandler.current
@@ -404,31 +530,46 @@ fun MapScreen(
     // Dialog state for filters & legend
     var showFilterSheet by remember { mutableStateOf(false) }
     var showLegendDialog by remember { mutableStateOf(false) }
+    var clusterMarkers by remember(mapMarkerGroups) { mutableStateOf(emptyMap<String, String>()) }
 
+    // Each type chip shows the marker icon that stands for the type on the map.
     val categories = listOf(
-        "All" to (if (isUk) "Усі" else "All"),
-        "FUEL_SUPPLY_DISRUPTION" to (if (isUk) "Нафта" else "Oil"),
-        "MILITARY_ASSET_DISRUPTION" to (if (isUk) "Військові цілі" else "Military targets"),
-        "SHADOW_FLEET_DISRUPTION" to (if (isUk) "Тіньовий флот" else "Shadow fleet"),
-        "MARITIME_ASSET_DISRUPTION" to (if (isUk) "Морський флот" else "Naval fleet"),
-        "INDUSTRIAL_DISRUPTION" to (if (isUk) "Промисловість" else "Industrial"),
-        "INFRASTRUCTURE_DISRUPTION" to (if (isUk) "Інфраструктура" else "Infrastructure")
+        Triple("All", if (isUk) "Усі" else "All", null),
+        Triple("FUEL_SUPPLY_DISRUPTION", if (isUk) "Нафта" else "Oil", "loss_fuel_infrastructure_damaged_v3.png"),
+        Triple("MILITARY_ASSET_DISRUPTION", if (isUk) "Військові цілі" else "Military targets", "legend/general-defense.webp"),
+        Triple("SHADOW_FLEET_DISRUPTION", if (isUk) "Тіньовий флот" else "Shadow fleet", "map_marker_tanker.png"),
+        Triple("MARITIME_ASSET_DISRUPTION", if (isUk) "Морський флот" else "Naval fleet", "map_marker_warship_v2.png"),
+        Triple("INDUSTRIAL_DISRUPTION", if (isUk) "Промисловість" else "Industrial", "map_marker_factory.png"),
+        Triple("INFRASTRUCTURE_DISRUPTION", if (isUk) "Інфраструктура" else "Infrastructure", "legend/electricity.webp")
     )
-    val yearOptions = listOf(
-        null to (if (isUk) "\u0423\u0441\u0456" else "All"),
-        "2026" to "26",
-        "2025" to "25",
-        "2024" to "24",
-        "2023" to "23",
-        "2022" to "22"
-    )
-    val activeYearLabel = yearOptions.firstOrNull { it.first == activeYear }?.second ?: activeYear.orEmpty()
+    val today = remember { Day.today() }
+    val periodSections = remember(today, isUk) {
+        listOf(
+            null to listOf(PeriodFilter.ALL),
+            (if (isUk) "Останні" else "Recent") to
+                PeriodFilter.QUICK_COUNTS.map { PeriodFilter.lastWeeks(it, today) } +
+                PeriodFilter.QUICK_COUNTS.map { PeriodFilter.lastMonths(it, today) },
+            (if (isUk) "Тижні: ${monthName(today.month, true).lowercase()}" else "Weeks of ${monthName(today.month, false)}") to
+                PeriodFilter.weeksOfMonth(today),
+            (if (isUk) "Місяці ${today.year}" else "Months of ${today.year}") to PeriodFilter.monthsOfYear(today),
+            (if (isUk) "Роки" else "Years") to PeriodFilter.years(today, FIRST_DATA_YEAR)
+        )
+    }
 
     val activeCategory by viewModel.selectedCategory.collectAsState()
 
     val selectedRegion by viewModel.selectedRegion.collectAsState()
     val selectedMaritimeArea by viewModel.selectedMaritimeArea.collectAsState()
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    fun selectMapGroup(group: MapMarkerGroup, markerImage: String) {
+        viewModel.clearSelectedRegion()
+        viewModel.clearSelectedMaritimeArea()
+        selectedAttackTotalRegionId = null
+        selectedFuelRegionId = null
+        selectedBudgetRegionId = null
+        selectedMapGroupId = group.id
+        viewModel.selectEvent(group.representative, markerImage)
+    }
 
     Box(
         modifier = Modifier
@@ -440,9 +581,9 @@ fun MapScreen(
             eventGroups = mapMarkerGroups,
             regions = regions,
             maritimeAreas = maritimeAreas,
-            regionAttackTotals = yearScopedAttackTotals,
-            fuelRestrictions = yearScopedFuelRestrictions,
-            regionalBudgetStress = yearScopedBudgetStress,
+            regionAttackTotals = periodScopedAttackTotals,
+            fuelRestrictions = periodScopedFuelRestrictions,
+            regionalBudgetStress = periodScopedBudgetStress,
             showAttackTotals = showAttackTotals,
             regionalLayer = regionalLayer.name,
             selectedEventGroupId = selectedMapGroupId,
@@ -451,17 +592,9 @@ fun MapScreen(
             isUk = isUk,
             isDarkTheme = isDarkTheme,
             onEventClick = { groupId, markerImage ->
-                val group = mapMarkerGroups.find { it.id == groupId }
-                if (group != null) {
-                    viewModel.clearSelectedRegion()
-                    viewModel.clearSelectedMaritimeArea()
-                    selectedAttackTotalRegionId = null
-                    selectedFuelRegionId = null
-                    selectedBudgetRegionId = null
-                    selectedMapGroupId = group.id
-                    viewModel.selectEvent(group.representative, markerImage)
-                }
+                mapMarkerGroups.find { it.id == groupId }?.let { selectMapGroup(it, markerImage) }
             },
+            onEventClusterClick = { clusterMarkers = it },
             onRegionClick = { regionId ->
                 val rg = regions.find { it.regionId == regionId }
                 if (rg != null) {
@@ -532,7 +665,7 @@ fun MapScreen(
                 .statusBarsPadding()
                 .padding(top = 2.dp)
         ) {
-            var yearMenuExpanded by remember { mutableStateOf(false) }
+            var periodMenuExpanded by remember { mutableStateOf(false) }
 
             Column(
                 modifier = Modifier
@@ -610,12 +743,19 @@ fun MapScreen(
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(20.dp))
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
-                            .clickable { yearMenuExpanded = true }
+                            .clickable { periodMenuExpanded = true }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.DateRange,
+                                contentDescription = if (isUk) "Період" else "Period",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${if (isUk) "\u0420\u0456\u043a" else "Year"}: $activeYearLabel",
+                                text = activePeriod.label(isUk),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -629,37 +769,55 @@ fun MapScreen(
                             )
                         }
                         DropdownMenu(
-                            expanded = yearMenuExpanded,
-                            onDismissRequest = { yearMenuExpanded = false }
+                            expanded = periodMenuExpanded,
+                            onDismissRequest = { periodMenuExpanded = false },
+                            modifier = Modifier.heightIn(max = 460.dp)
                         ) {
-                            yearOptions.forEach { (year, label) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (year == null) {
-                                                if (isUk) "\u0423\u0441\u0456 \u0440\u043e\u043a\u0438" else "All years"
-                                            } else {
-                                                "20$label"
+                            periodSections.forEach { (title, periods) ->
+                                if (periods.isEmpty()) return@forEach
+                                if (title != null) {
+                                    HorizontalDivider()
+                                    Text(
+                                        text = title,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp)
+                                    )
+                                }
+                                periods.forEach { period ->
+                                    val isActive = period == activePeriod
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = period.label(isUk),
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            val previousPeriod = activePeriod
+                                            viewModel.selectedPeriod.value = period
+                                            selectedAttackTotalRegionId = null
+                                            selectedFuelRegionId = null
+                                            selectedBudgetRegionId = null
+                                            selectedMapGroupId = null
+                                            viewModel.clearSelectedEvent()
+                                            val snapshotYear = when (regionalLayer) {
+                                                RegionalLayer.FUEL_RESTRICTIONS -> fuelRestrictionsSnapshot?.asOf
+                                                RegionalLayer.BUDGET_STRESS -> regionalBudgetStressSnapshot?.asOf
+                                                RegionalLayer.NONE -> null
+                                            }?.take(4)?.toIntOrNull()
+                                            if (snapshotYear != null && !period.overlapsYear(snapshotYear)) {
+                                                regionalLayer = RegionalLayer.NONE
                                             }
-                                        )
-                                    },
-                                    onClick = {
-                                        val previousYear = activeYear
-                                        viewModel.selectedYear.value = year
-                                        selectedAttackTotalRegionId = null
-                                        selectedFuelRegionId = null
-                                        selectedBudgetRegionId = null
-                                        selectedMapGroupId = null
-                                        viewModel.clearSelectedEvent()
-                                        if (year != null && year != "2026" && regionalLayer != RegionalLayer.NONE) {
-                                            regionalLayer = RegionalLayer.NONE
+                                            periodMenuExpanded = false
+                                            if (previousPeriod != period) {
+                                                recordFilterChangeForAds()
+                                            }
                                         }
-                                        yearMenuExpanded = false
-                                        if (previousYear != year) {
-                                            recordFilterChangeForAds()
-                                        }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
@@ -742,7 +900,7 @@ fun MapScreen(
                         )
                     }
                 }
-                items(categories) { (id, label) ->
+                items(categories) { (id, label, icon) ->
                     val isSelected = !showAttackTotals && regionalLayer == RegionalLayer.NONE && ((id == "All" && activeCategory == null) || (activeCategory == id))
                     Box(
                         modifier = Modifier
@@ -771,14 +929,24 @@ fun MapScreen(
                                     recordFilterChangeForAds()
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(start = if (icon != null) 6.dp else 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
                     ) {
-                        Text(
-                            text = label,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (icon != null) {
+                                AsyncImage(
+                                    model = "file:///android_asset/$icon",
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = label,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -864,7 +1032,7 @@ fun MapScreen(
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(45.dp)
             ) {
-                Icon(imageVector = Icons.Default.Info, contentDescription = "Legend")
+                Icon(imageVector = Icons.Default.Info, contentDescription = if (isUk) "Легенда карти" else "Map legend")
             }
         }
 
@@ -936,7 +1104,7 @@ fun MapScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = day.objects.joinToString(", "),
+                                    text = (if (isUk || day.objectsEn.isEmpty()) day.objects else day.objectsEn).joinToString(", "),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 11.sp
                                 )
@@ -970,6 +1138,8 @@ fun MapScreen(
                     sourceLabel = if (isUk) "\u0414\u0436\u0435\u0440\u0435\u043b\u043e" else "Source",
                     uriHandler = uriHandler
                 ) {
+                    val fuelAsOf = fuelRestrictionsSnapshot?.asOf.orEmpty()
+                    IndicatorRow(if (isUk) "Станом на" else "As of", fuelAsOf.ifBlank { "-" })
                     IndicatorRow(if (isUk) "\u0421\u0442\u0430\u0442\u0443\u0441" else "Status", if (isUk) region.statusUk else region.statusEn)
                     IndicatorRow(if (isUk) "\u0411\u0435\u043d\u0437\u0438\u043d, \u043b" else "Gasoline, L", region.gasolineLimitLiters?.toInt()?.toString() ?: "-")
                     IndicatorRow(if (isUk) "\u0414\u0438\u0437\u0435\u043b\u044c, \u043b" else "Diesel, L", region.dieselLimitLiters?.toInt()?.toString() ?: "-")
@@ -984,6 +1154,22 @@ fun MapScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 8.dp)
+                    )
+                    // Entries dated before the snapshot; one equal to the current state shows since when it holds.
+                    RegionHistorySection(
+                        isUk = isUk,
+                        lines = region.history
+                            .filter { it.asOf < fuelAsOf }
+                            .sortedByDescending { it.asOf }
+                            .map { state ->
+                                RegionHistoryLine(
+                                    date = state.asOf,
+                                    headline = fuelHistoryHeadline(state, isUk),
+                                    details = localizedText(isUk, state.restrictionUk, state.restrictionEn),
+                                    sourceUrl = state.sourceUrl
+                                )
+                            },
+                        uriHandler = uriHandler
                     )
                 }
             }
@@ -1012,10 +1198,13 @@ fun MapScreen(
                     sourceLabel = if (isUk) "\u0414\u0436\u0435\u0440\u0435\u043b\u043e \u0431\u044e\u0434\u0436\u0435\u0442\u0443" else "Budget source",
                     uriHandler = uriHandler
                 ) {
+                    val budgetAsOf = regionalBudgetStressSnapshot?.asOf.orEmpty()
+                    IndicatorRow(if (isUk) "Станом на" else "As of", budgetAsOf.ifBlank { "-" })
                     IndicatorRow(if (isUk) "\u0411\u0430\u043b\u0430\u043d\u0441" else "Balance", if (isUk) region.statusUk else region.statusEn)
                     IndicatorRow(if (isUk) "\u0414\u0435\u0444\u0456\u0446\u0438\u0442, \u043c\u043b\u043d \u0440\u0443\u0431." else "Deficit, RUB m", region.deficitMillionRub?.let(::formatIndicatorNumber) ?: "-")
                     IndicatorRow(if (isUk) "\u0412\u043b\u0430\u0441\u043d\u0456 \u0434\u043e\u0445\u043e\u0434\u0438, \u043c\u043b\u0440\u0434 \u0440\u0443\u0431." else "Own revenue, RUB bn", region.ownRevenueBillionRub?.let(::formatIndicatorNumber) ?: "-")
-                    IndicatorRow(if (isUk) "\u0414\u0435\u0440\u0436\u0431\u043e\u0440\u0433 01.06, \u043c\u043b\u0440\u0434 \u0440\u0443\u0431." else "Public debt 1 Jun, RUB bn", region.publicDebtJuneBillionRub?.let(::formatIndicatorNumber) ?: "-")
+                    val figuresAsOf = regionalBudgetStressSnapshot?.figuresAsOf ?: budgetAsOf
+                    IndicatorRow(if (isUk) "Держборг на $figuresAsOf, млрд руб." else "Public debt on $figuresAsOf, RUB bn", region.publicDebtJuneBillionRub?.let(::formatIndicatorNumber) ?: "-")
                     IndicatorRow(if (isUk) "\u0417\u043c\u0456\u043d\u0430 \u0431\u043e\u0440\u0433\u0443 \u0437 \u0441\u0456\u0447\u043d\u044f" else "Debt change since January", region.debtChangePercent?.let { "${formatIndicatorNumber(it)}%" } ?: "-")
                     Text(
                         text = if (isUk) region.descriptionUk else region.descriptionEn,
@@ -1029,6 +1218,24 @@ fun MapScreen(
                         fontSize = 11.sp,
                         modifier = Modifier.clickable { uriHandler.openUri(region.debtSourceUrl) }.padding(top = 10.dp)
                     )
+                    RegionHistorySection(
+                        isUk = isUk,
+                        lines = region.history
+                            .filter { it.asOf < budgetAsOf }
+                            .sortedByDescending { it.asOf }
+                            .map { state ->
+                                RegionHistoryLine(
+                                    date = state.asOf,
+                                    headline = listOfNotNull(
+                                        localizedText(isUk, state.statusUk, state.statusEn).takeIf { it.isNotBlank() },
+                                        state.deficitPercentRevenue?.let { "${formatIndicatorNumber(it)}%" }
+                                    ).joinToString(" · "),
+                                    details = localizedText(isUk, state.descriptionUk, state.descriptionEn),
+                                    sourceUrl = state.budgetSourceUrl
+                                )
+                            },
+                        uriHandler = uriHandler
+                    )
                 }
             }
         }
@@ -1040,7 +1247,9 @@ fun MapScreen(
             val sortedOccurrences = remember(group.id, group.occurrences) {
                 group.occurrences.sortedByDescending(EventEntity::date)
             }
-            val sourceCount = sortedOccurrences
+            var showRecords by remember(group.id) { mutableStateOf(false) }
+            val listedRows = if (showRecords) group.records.sortedByDescending(EventEntity::date) else sortedOccurrences
+            val sourceCount = group.records
                 .flatMap { it.sources.split(",") }
                 .map(String::trim)
                 .filter(String::isNotEmpty)
@@ -1063,7 +1272,7 @@ fun MapScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                        .clickable(enabled = group.hitCount == 1) {
+                        .clickable(enabled = group.records.size == 1 && !group.isCountAggregate && group.azovVesselType == null) {
                             openEventDetails(event)
                         },
                     shape = RoundedCornerShape(12.dp)
@@ -1088,16 +1297,14 @@ fun MapScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (group.hitCount == 1) {
+                                text = if (group.azovVesselType != null || group.countsRecords) {
+                                    if (isUk) "Записів · ${group.hitCount}" else "Records · ${group.hitCount}"
+                                } else if (group.isCountAggregate || group.hitCount == 1) {
                                     event.date
-                                } else if (group.isCountAggregate && isUk) {
-                                    "${group.hitCount} суден"
-                                } else if (group.isCountAggregate) {
-                                    "${group.hitCount} vessels"
                                 } else if (isUk) {
-                                    "${group.hitCount} уражень"
+                                    "Дат у записах · ${group.hitCount}"
                                 } else {
-                                    "${group.hitCount} strikes"
+                                    "Recorded dates · ${group.hitCount}"
                                 },
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1117,20 +1324,67 @@ fun MapScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        Text(
-                            text = localizedText(isUk, event.approximateLocationLabelUk, event.approximateLocationLabelEn),
-                            fontSize = 12.sp,
-                            color = Color(0xFF38BDF8),
-                            fontWeight = FontWeight.Medium
-                        )
-
-                        if (group.hitCount > 1 && !group.isCountAggregate) {
-                            Spacer(modifier = Modifier.height(12.dp))
+                        if (group.azovVesselType != null) {
                             Text(
-                                text = if (isUk) "Історія уражень" else "Strike history",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+                                if (isUk) "Лічильник показує записи. Одне судно може згадуватися в кількох записах."
+                                else "The count shows records. A vessel may appear in multiple records.",
+                                fontSize = 12.sp
+                            )
+                        } else if (group.isCountAggregate) {
+                            val count = group.reportedVesselCount
+                            Text(
+                                text = when {
+                                    count == null && isUk -> "Кількість суден за добу не підтверджена"
+                                    count == null -> "Daily vessel total unverified"
+                                    isUk -> "Усього суден у добовому зведенні · $count"
+                                    else -> "All vessels in the daily report · $count"
+                                },
+                                fontSize = 13.sp
+                            )
+                            if (count != null) {
+                                Text(
+                                    if (isUk) "Зведення може включати судна з окремими іменними картками."
+                                    else "The report may include vessels with individual named entries.",
+                                    fontSize = 12.sp
+                                )
+                            }
+                            val note = if (isUk) group.reportNoteUk else group.reportNoteEn
+                            if (note != null) Text(note, fontSize = 12.sp)
+                            group.reportSourceUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                                TextButton(onClick = { uriHandler.openUri(url) }) {
+                                    Text(if (isUk) "Відкрити зведення" else "Open report")
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = localizedText(isUk, event.approximateLocationLabelUk, event.approximateLocationLabelEn),
+                                fontSize = 12.sp,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                        if (group.records.size > 1 && !group.isCountAggregate) {
+                            val basis = when (group.groupingBasis) {
+                                "asset" -> if (isUk) "Спільний ідентифікатор об’єкта" else "Shared asset identifier"
+                                "label" -> if (isUk) "Збіг назви, категорії й точки на карті" else "Matching label, category and map point"
+                                "vessel" -> if (isUk) "Збіг назви, типу судна й акваторії" else "Matching vessel name, type and sea area"
+                                "curated_object" -> if (isUk) "Один об’єкт за перевіреним групуванням" else "One object in the curated grouping"
+                                "curated_type" -> if (isUk) "Об’єкти одного типу в цьому регіоні" else "Objects of one type in this region"
+                                "curated_topic" -> if (isUk) "Повідомлення однієї теми в цьому регіоні" else "Reports on one topic in this region"
+                                else -> null
+                            }
+                            if (basis != null) Text(basis, fontSize = 11.sp)
+                        }
+                        if (group.isCountAggregate || group.records.size > group.occurrences.size) {
+                            TextButton(onClick = { showRecords = !showRecords }) {
+                                Text(if (isUk) "Вихідні записи (${group.records.size})" else "Source records (${group.records.size})")
+                            }
+                        }
+                        if (group.azovVesselType != null || showRecords || (group.occurrences.size > 1 && !group.isCountAggregate)) {
+                            Text(
+                                text = if (showRecords || group.azovVesselType != null || group.countsRecords) {
+                                    if (isUk) "Записи бібліотеки" else "Library records"
+                                } else if (isUk) "Історія за датами" else "History by date",
+                                fontSize = 11.sp
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Column(
@@ -1139,7 +1393,7 @@ fun MapScreen(
                                     .heightIn(max = 180.dp)
                                     .verticalScroll(rememberScrollState())
                             ) {
-                                sortedOccurrences.forEachIndexed { index, occurrence ->
+                                listedRows.forEachIndexed { index, occurrence ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1170,8 +1424,17 @@ fun MapScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                    if (index < sortedOccurrences.lastIndex) {
+                                    if (index < listedRows.lastIndex) {
                                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                    }
+                                }
+                                group.azovDailyReports.forEach { report ->
+                                    val url = report.reportSourceUrl?.takeIf { it.startsWith("https://") }
+                                        ?: return@forEach
+                                    val count = report.reportedVesselCount?.takeIf { report.allRecordsVisible }
+                                    TextButton(onClick = { uriHandler.openUri(url) }) {
+                                        val label = if (isUk) "Добове зведення" else "Daily report"
+                                        Text(listOfNotNull(label, report.representative.date, count?.toString()).joinToString(" · "))
                                     }
                                 }
                             }
@@ -1194,10 +1457,10 @@ fun MapScreen(
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
-                                text = if (group.hitCount == 1) {
+                                text = if (group.records.size == 1 && !group.isCountAggregate) {
                                     if (isUk) "Детальніше" else "Details"
                                 } else if (group.isCountAggregate) {
-                                    if (isUk) "Загальна кількість" else "Total count"
+                                    if (isUk) "За добу" else "Daily report"
                                 } else {
                                     if (isUk) "Усі дати" else "All dates"
                                 },
@@ -1248,7 +1511,7 @@ fun MapScreen(
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             IconButton(onClick = { showFilterSheet = false }) {
-                                Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
+                                Icon(imageVector = Icons.Default.Close, contentDescription = if (isUk) "Закрити легенду" else "Close legend", tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
 
@@ -1351,6 +1614,20 @@ fun MapScreen(
             }
         }
 
+        if (clusterMarkers.isNotEmpty()) {
+            MapClusterDialog(
+                entries = mapMarkerGroups.mapNotNull { group ->
+                    clusterMarkers[group.id]?.let { image -> group to image }
+                },
+                isUk = isUk,
+                onDismiss = { clusterMarkers = emptyMap() },
+                onChoose = { group, image ->
+                    clusterMarkers = emptyMap()
+                    selectMapGroup(group, image)
+                }
+            )
+        }
+
         // --- LEGEND DIALOG ---
         if (showLegendDialog) {
             Dialog(onDismissRequest = { showLegendDialog = false }) {
@@ -1438,6 +1715,53 @@ fun MapScreen(
 }
 
 @Composable
+private fun MapClusterDialog(
+    entries: List<Pair<MapMarkerGroup, String>>,
+    isUk: Boolean,
+    onDismiss: () -> Unit,
+    onChoose: (MapMarkerGroup, String) -> Unit
+) {
+    val categories = entries.groupBy { (group, _) -> categoryLabel(group.representative.category, isUk) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isUk) "Маркери поруч · ${entries.size}" else "Nearby markers · ${entries.size}") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                categories.toSortedMap().forEach { (category, markers) ->
+                    item(key = "category_$category") {
+                        Text(
+                            "$category · ${markers.size}",
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                    items(markers.sortedByDescending { it.first.representative.date }, key = { it.first.id }) { (group, image) ->
+                        val event = group.representative
+                        ListItem(
+                            modifier = Modifier.clickable { onChoose(group, image) },
+                            headlineContent = { Text(localizedText(isUk, event.titleUk, event.titleEn)) },
+                            supportingContent = {
+                                Text(
+                                    if (group.records.size == 1) event.date
+                                    else if (isUk) "${event.date} · ${group.records.size} записів"
+                                    else "${event.date} · ${group.records.size} records"
+                                )
+                            },
+                            leadingContent = {
+                                AsyncImage("file:///android_asset/$image", null, Modifier.size(32.dp))
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (isUk) "Закрити" else "Close") }
+        }
+    )
+}
+
+@Composable
 private fun LegendIconRow(asset: String, label: String) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1482,10 +1806,11 @@ data class MapEventDto(
     val category: String,
     val eventScope: String,
     val isSanctionsAction: Boolean,
+    val azovVesselType: String?,
     val titleEn: String,
     val titleUk: String,
     val isSbsShadowFleetItem: Boolean,
-    val isMapAggregateOnly: Boolean
+    val markerIcon: String? = null
 )
 
 @com.squareup.moshi.JsonClass(generateAdapter = true)
@@ -1528,6 +1853,7 @@ private fun LeafletMapView(
     isUk: Boolean,
     isDarkTheme: Boolean,
     onEventClick: (String, String) -> Unit,
+    onEventClusterClick: (Map<String, String>) -> Unit,
     onRegionClick: (String) -> Unit,
     onMaritimeAreaClick: (String) -> Unit,
     onAggregateRegionClick: (String) -> Unit,
@@ -1557,11 +1883,11 @@ private fun LeafletMapView(
                 event.category,
                 event.eventScope,
                 event.isSanctionsAction(),
+                group.azovVesselType?.name,
                 event.titleEn,
                 event.titleUk,
                 event.category == "SHADOW_FLEET_DISRUPTION",
-                event.id == "event_20260714_shadow_fleet_azov_operation_total_001" ||
-                    event.id == "event_20260715_shadow_fleet_black_sea_group_001"
+                group.markerIcon
             )
         }
     }
@@ -1630,6 +1956,7 @@ private fun LeafletMapView(
     // rememberUpdatedState keeps them current вЂ” the WebView factory runs only once, so plain
     // captures would forever point at the first composition's lambdas (with empty data lists).
     val eventClickHandler by rememberUpdatedState(onEventClick)
+    val eventClusterClickHandler by rememberUpdatedState(onEventClusterClick)
     val regionClickHandler by rememberUpdatedState(onRegionClick)
     val maritimeClickHandler by rememberUpdatedState(onMaritimeAreaClick)
     val aggregateRegionClickHandler by rememberUpdatedState(onAggregateRegionClick)
@@ -1660,6 +1987,20 @@ private fun LeafletMapView(
                         if (markerFileName.matches(markerImage)) {
                             post { eventClickHandler(eventId, markerImage) }
                         }
+                    }
+
+                    @android.webkit.JavascriptInterface
+                    fun onEventClusterClick(payload: String) {
+                        val rows = runCatching { JSONArray(payload) }.getOrNull() ?: return
+                        val markers = buildMap {
+                            for (index in 0 until rows.length()) {
+                                val row = rows.optJSONArray(index) ?: continue
+                                val id = row.optString(0)
+                                val image = row.optString(1)
+                                if (id.isNotBlank() && markerFileName.matches(image)) put(id, image)
+                            }
+                        }
+                        if (markers.isNotEmpty()) post { eventClusterClickHandler(markers) }
                     }
 
                     @android.webkit.JavascriptInterface
@@ -1726,6 +2067,11 @@ fun categoryLabel(category: String, isUk: Boolean): String = when (category) {
     "FUEL_SUPPLY_DISRUPTION", "ENERGY_EXPORT_DISRUPTION" -> if (isUk) "Нафта" else "Oil"
     "MILITARY_ASSET_DISRUPTION" -> if (isUk) "Військові цілі" else "Military targets"
     "SHADOW_FLEET_DISRUPTION" -> if (isUk) "Тіньовий флот" else "Shadow fleet"
+    "SHADOW_FLEET_SANCTIONS", "SANCTIONS_IMPACT" -> if (isUk) "Санкції" else "Sanctions"
+    "VESSEL_SEIZURE_OR_DETENTION" -> if (isUk) "Арешт або затримання судна" else "Vessel seizure or detention"
+    "VESSEL_DEREGISTRATION" -> if (isUk) "Зняття судна з реєстрації" else "Vessel deregistration"
+    "VESSEL_INSPECTION" -> if (isUk) "Огляд судна" else "Vessel inspection"
+    "VESSEL_FINE" -> if (isUk) "Штраф судну" else "Vessel fine"
     "MARITIME_ASSET_DISRUPTION" -> if (isUk) "Морський флот" else "Naval fleet"
     "INDUSTRIAL_DISRUPTION" -> if (isUk) "Промисловість" else "Industrial"
     "INFRASTRUCTURE_DISRUPTION" -> if (isUk) "Інфраструктура" else "Infrastructure"

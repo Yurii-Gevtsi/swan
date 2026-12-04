@@ -260,7 +260,7 @@ fun EventDetailsScreen(
 
                 // Reference Sources (page 10, 28)
                 Text(
-                    text = if (isUk) "ВЕРИФІКОВАНІ ДЖЕРЕЛА" else "VERIFIED REFERENCE LIBRARY",
+                    text = if (isUk) "ДЖЕРЕЛА ЗАПИСУ" else "RECORD SOURCES",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
@@ -269,8 +269,15 @@ fun EventDetailsScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                e.sources.split(",").forEach { srcId ->
-                    val sourceObj = sources.find { it.sourceId == srcId.trim() }
+                e.sources.split(",").map(String::trim).filter(String::isNotEmpty).distinct().forEach { srcId ->
+                    val sourceObj = sources.find { it.sourceId == srcId }
+                    if (sourceObj == null) {
+                        Text(
+                            text = if (isUk) "Джерело без картки у каталозі · $srcId" else "Source missing from catalog · $srcId",
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
                     sourceObj?.let { source ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

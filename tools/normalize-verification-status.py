@@ -33,6 +33,9 @@ def main() -> None:
     counts: dict[str, int] = {}
     for event in events:
         status = normalize(event.get("verificationStatus"))
+        source_ids = {s.strip() for s in (event.get("sources") or "").split(",") if s.strip()}
+        if status == "CONFIRMED" and source_ids == {"source_imported_dataset"}:
+            status = "REPORTED"
         event["verificationStatus"] = status
         counts[status] = counts.get(status, 0) + 1
 

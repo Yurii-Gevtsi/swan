@@ -31,6 +31,7 @@ $mapEventGroupsReport = Join-Path $finalDir 'map_event_groups_report.txt'
 $maritimeCategoryReport = Join-Path $finalDir 'maritime_category_normalization_report.txt'
 $appMapEventGroupsFile = Join-Path $repoRoot 'app\src\main\assets\map_event_groups.json'
 $citationSourcesFile = Join-Path $finalDir 'wikipedia_citation_sources.json'
+$lossTotalsFile = Join-Path $finalDir 'loss_totals.json'
 
 New-Item -ItemType Directory -Force -Path $finalDir | Out-Null
 
@@ -189,6 +190,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "Russia-only enforcement failed with exit code $LASTEXITCODE"
 }
 
+Write-Output 'Filing new records into map marker groups...'
+& python -u (Join-Path $PSScriptRoot 'assign-map-groups.py') `
+    --events $finalDataFile
+if ($LASTEXITCODE -ne 0) {
+    throw "Map group assignment failed with exit code $LASTEXITCODE"
+}
+
 Write-Output 'Building map object groups...'
 & python -u (Join-Path $PSScriptRoot 'build-map-event-groups.py') `
     --input $finalDataFile `
@@ -212,6 +220,14 @@ Write-Output 'Repairing Wikipedia snapshot English labels...'
 & python -u (Join-Path $PSScriptRoot 'repair-wiki-snapshot-labels.py')
 if ($LASTEXITCODE -ne 0) {
     throw "Wikipedia snapshot label repair failed with exit code $LASTEXITCODE"
+}
+
+Write-Output 'Building region attack totals from the events...'
+& python -u (Join-Path $PSScriptRoot 'build-region-attack-totals.py') `
+    --events $finalDataFile `
+    --output $regionAttackTotalsFile
+if ($LASTEXITCODE -ne 0) {
+    throw "Region attack totals build failed with exit code $LASTEXITCODE"
 }
 
 Write-Output 'Updating compact impact registry...'
@@ -270,6 +286,9 @@ if (-not $KeepSources) {
     if (Test-Path $citationSourcesFile) {
         $protected += (Resolve-Path $citationSourcesFile).Path
     }
+    if (Test-Path $lossTotalsFile) {
+        $protected += (Resolve-Path $lossTotalsFile).Path
+    }
     $jsonFiles = Get-ChildItem -Path $dataRoot -Recurse -Filter '*.json' -File
     foreach ($file in $jsonFiles) {
         if ($protected -contains $file.FullName) {
@@ -307,6 +326,7 @@ $cleanupLines.Add("Wikipedia UAV 2026 snapshot: $wikiSnapshot2026File") | Out-Nu
 $cleanupLines.Add("Region attack totals: $regionAttackTotalsFile") | Out-Null
 $cleanupLines.Add("Special narrative events: $specialEventsFile") | Out-Null
 $cleanupLines.Add("Wikipedia citation sources: $citationSourcesFile") | Out-Null
+$cleanupLines.Add("Loss totals: $lossTotalsFile") | Out-Null
 $cleanupLines.Add("App asset file: $appAssetFile") | Out-Null
 $cleanupLines.Add("Events exported: $($exportPayload.recordCount)") | Out-Null
 $cleanupLines.Add("Skipped records: $($exportPayload.skippedCount)") | Out-Null

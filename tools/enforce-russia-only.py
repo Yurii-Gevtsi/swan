@@ -11,6 +11,7 @@ recognized borders from Natural Earth), never keyword-based: place names like
 "Krymsk" or LPDS "Krymska" are in Russia's Krasnodar Krai and must be kept.
 
 Maritime events (Black Sea, Azov, Baltic) stay: the polygon covers land only.
+The Crimean Bridge across the Kerch Strait is a named cross-strait exception.
 
 This filters the published output; the source snapshots keep every record, so
 the rule can be relaxed later by removing this step.
@@ -29,6 +30,15 @@ from geo_ukraine import in_ukraine
 LAND_PRECISIONS = {"REGION_LEVEL", "CITY_OR_REGION_ANCHOR"}
 
 
+def is_crimean_bridge(event):
+    return (
+        event.get("assetId") == "asset_crimean_bridge"
+        and event.get("category") == "INFRASTRUCTURE_DISRUPTION"
+        and event.get("maritimeAreaId") == "kerch_strait_maritime_area"
+        and event.get("theater") == "AZOV_SEA"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
@@ -41,8 +51,12 @@ def main():
     payload = json.loads(args.input.read_text(encoding="utf-8-sig"))
     events = payload["events"]
 
-    kept, excluded, maritime_exempt = [], [], []
+    kept, excluded, maritime_exempt, bridge_exempt = [], [], [], []
     for event in events:
+        if is_crimean_bridge(event):
+            bridge_exempt.append(event)
+            kept.append(event)
+            continue
         try:
             lat, lng = float(event["lat"]), float(event["lng"])
         except (KeyError, TypeError, ValueError):
@@ -58,9 +72,10 @@ def main():
 
     lines = [
         f"Events total:    {len(events)}",
-        f"Kept (Russia):   {len(kept)}",
+        f"Events kept:     {len(kept)}",
         f"Excluded (UA occupied territory / Crimea, land targets): {len(excluded)}",
         f"Maritime over UA waters/land, kept as vessels: {len(maritime_exempt)}",
+        f"Crimean Bridge events kept as cross-strait infrastructure: {len(bridge_exempt)}",
         "",
         "Excluded by year: " + str(dict(sorted(Counter(e.get("date", "?")[:4] for e in excluded).items()))),
         "Excluded by category: " + str(dict(Counter(e.get("category") for e in excluded).most_common())),

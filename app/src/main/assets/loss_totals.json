@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-09-06T05:13:59Z",
-  "asOfDateUk": "6 вересня 2026 року",
-  "asOfDateEn": "6 September 2026",
+  "generatedAt": "2026-12-04T10:27:23Z",
+  "asOfDateUk": "4 грудня 2026 року",
+  "asOfDateEn": "4 December 2026",
   "sourceName": "Генеральний штаб ЗСУ",
   "sourceUrl": "https://index.minfin.com.ua/ua/russian-invading/casualties/",
   "totals": [
@@ -10,67 +10,67 @@
       "key": "personnel",
       "labelUk": "Особовий склад",
       "labelEn": "Personnel",
-      "value": 1496440
+      "value": 1665157
     },
     {
       "key": "tanks",
       "labelUk": "Танки",
       "labelEn": "Tanks",
-      "value": 12331
+      "value": 12534
     },
     {
       "key": "armored_vehicles",
       "labelUk": "Бойові броньовані машини",
       "labelEn": "Armored combat vehicles",
-      "value": 25278
+      "value": 26084
     },
     {
       "key": "artillery",
       "labelUk": "Артилерійські системи",
       "labelEn": "Artillery systems",
-      "value": 49260
+      "value": 53255
     },
     {
       "key": "mlrs",
       "labelUk": "Реактивні системи залпового вогню",
       "labelEn": "Multiple-launch rocket systems",
-      "value": 2096
+      "value": 2328
     },
     {
       "key": "air_defense",
       "labelUk": "Засоби протиповітряної оборони",
       "labelEn": "Air-defense systems",
-      "value": 1605
+      "value": 1796
     },
     {
       "key": "aircraft",
       "labelUk": "Літаки",
       "labelEn": "Aircraft",
-      "value": 441
+      "value": 457
     },
     {
       "key": "helicopters",
       "labelUk": "Гелікоптери",
       "labelEn": "Helicopters",
-      "value": 355
+      "value": 356
     },
     {
       "key": "uav",
       "labelUk": "Безпілотні літальні апарати",
       "labelEn": "Unmanned aerial vehicles",
-      "value": 501244
+      "value": 633005
     },
     {
       "key": "cruise_missiles",
       "labelUk": "Крилаті ракети",
       "labelEn": "Cruise missiles",
-      "value": 5070
+      "value": 5301
     },
     {
       "key": "ships",
       "labelUk": "Кораблі та катери",
       "labelEn": "Ships and boats",
-      "value": 35
+      "value": 36
     },
     {
       "key": "submarines",
@@ -82,19 +82,19 @@
       "key": "vehicles_fuel_tanks",
       "labelUk": "Автомобілі та автоцистерни",
       "labelEn": "Vehicles and fuel tanks",
-      "value": 144435
+      "value": 184825
     },
     {
       "key": "special_equipment",
       "labelUk": "Спеціальна техніка",
       "labelEn": "Special equipment",
-      "value": 4644
+      "value": 4994
     },
     {
       "key": "ground_robots",
       "labelUk": "Наземні робототехнічні комплекси",
       "labelEn": "Ground robotic systems",
-      "value": 2507
+      "value": 3303
     }
   ]
 }

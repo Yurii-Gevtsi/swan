@@ -22,6 +22,8 @@ enum class OsintCategory {
     SHADOW_FLEET_DISRUPTION,
     SHADOW_FLEET_SANCTIONS,
     VESSEL_SEIZURE_OR_DETENTION,
+    VESSEL_INSPECTION,
+    VESSEL_FINE,
     VESSEL_DEREGISTRATION,
     PORT_LOGISTICS_DISRUPTION,
     ENERGY_EXPORT_DISRUPTION,
@@ -213,7 +215,8 @@ data class RegionAttackTotalDate(
     val targetCount: Int,
     val objects: List<String>,
     val citationNumbers: List<Int>,
-    val sourceRows: List<Int>
+    val sourceRows: List<Int>,
+    val objectsEn: List<String> = emptyList()
 )
 
 @com.squareup.moshi.JsonClass(generateAdapter = true)
@@ -263,7 +266,25 @@ data class FuelRestrictionRegion(
     val coverageEn: String,
     val restrictionUk: String,
     val restrictionEn: String,
-    val sourceUrl: String
+    val sourceUrl: String,
+    /** Earlier states in date order; the last one is the current state (tools/record-economic-history.py). */
+    val history: List<FuelRestrictionState> = emptyList()
+)
+
+/** A region's fuel-restriction state as recorded in the snapshot of [asOf]. */
+@com.squareup.moshi.JsonClass(generateAdapter = true)
+data class FuelRestrictionState(
+    val asOf: String,
+    val severity: Int,
+    val statusUk: String = "",
+    val statusEn: String = "",
+    val gasolineLimitLiters: Double? = null,
+    val dieselLimitLiters: Double? = null,
+    val coverageUk: String = "",
+    val coverageEn: String = "",
+    val restrictionUk: String = "",
+    val restrictionEn: String = "",
+    val sourceUrl: String = ""
 )
 
 @com.squareup.moshi.JsonClass(generateAdapter = true)
@@ -298,7 +319,27 @@ data class RegionalBudgetStress(
     val descriptionUk: String,
     val descriptionEn: String,
     val budgetSourceUrl: String,
-    val debtSourceUrl: String
+    val debtSourceUrl: String,
+    /** Earlier states in date order; the last one is the current state (tools/record-economic-history.py). */
+    val history: List<RegionalBudgetState> = emptyList()
+)
+
+/** A region's budget state as recorded in the snapshot of [asOf]. */
+@com.squareup.moshi.JsonClass(generateAdapter = true)
+data class RegionalBudgetState(
+    val asOf: String,
+    val statusUk: String = "",
+    val statusEn: String = "",
+    val deficitMillionRub: Double? = null,
+    val deficitPercentRevenue: Double? = null,
+    val ownRevenueBillionRub: Double? = null,
+    val publicDebtJuneBillionRub: Double? = null,
+    val publicDebtJanuaryBillionRub: Double? = null,
+    val debtChangePercent: Double? = null,
+    val descriptionUk: String = "",
+    val descriptionEn: String = "",
+    val budgetSourceUrl: String = "",
+    val debtSourceUrl: String = ""
 )
 
 @com.squareup.moshi.JsonClass(generateAdapter = true)
@@ -307,6 +348,8 @@ data class RegionalBudgetStressSnapshot(
     val datasetId: String,
     val generatedAt: String,
     val asOf: String,
+    /** Date of the budget and debt figures; asOf is the date the reports were last checked. */
+    val figuresAsOf: String? = null,
     val sourceName: String,
     val metric: String,
     val metricDescriptionEn: String,

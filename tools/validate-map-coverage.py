@@ -48,12 +48,10 @@ def ids_from_group(group: dict[str, Any]) -> set[str]:
 
 
 def simulate_visible_ids(event_ids: set[str], groups: list[dict[str, Any]]) -> set[str]:
-    consumed_ids: set[str] = set()
-    for group in groups:
-        visible_ids = [event_id for event_id in group.get("eventIds", []) if event_id in event_ids]
-        if visible_ids:
-            consumed_ids.update(visible_ids)
-    return consumed_ids | (event_ids - consumed_ids)
+    consumed = {eid for g in groups for eid in g["eventIds"] if eid in event_ids}
+    markers = {eid for g in groups if g.get("aggregationType") != "PERIOD_REPORT"
+               for eid in g["eventIds"] if eid in event_ids}
+    return markers | (event_ids - consumed)
 
 
 def validate_pair(events_path: Path, groups_path: Path) -> list[str]:
@@ -87,6 +85,46 @@ def validate_pair(events_path: Path, groups_path: Path) -> list[str]:
     for group in groups:
         grouped_ids.update(ids_from_group(group))
 
+    membership = Counter(eid for g in groups for eid in g["eventIds"])
+    if set(membership) != event_ids or any(n != 1 for n in membership.values()):
+        errors.append(f"{groups_path}: every original event must belong to exactly one group")
+    if len({g["id"] for g in groups}) != len(groups):
+        errors.append(f"{groups_path}: duplicate marker IDs")
+    asset_owners = {}
+    library_only = set()
+    for g in groups:
+        members = g["eventIds"]
+        occurrences = g["occurrenceEventIds"]
+        if not members or g["representativeEventId"] not in members or not set(occurrences) <= set(members):
+            errors.append(f"{groups_path}: invalid group membership in {g['id']}")
+            continue
+        if groups_snapshot.get("schemaVersion", 1) < 2 or not set(members) <= event_ids:
+            continue
+        kind = g.get("aggregationType")
+        days = {event_by_id[eid]["date"] for eid in members}
+        occurrence_days = [event_by_id[eid]["date"] for eid in occurrences]
+        basis = g.get("groupingBasis")
+        if basis in {"curated_type", "curated_topic"}:
+            # Different objects of one type or topic: every record is an occurrence.
+            if sorted(occurrences) != sorted(members) or g["hitCount"] != len(members):
+                errors.append(f"{groups_path}: record count disagrees with source rows in {g['id']}")
+        elif len(occurrence_days) != len(days) or set(occurrence_days) != days or g["hitCount"] != len(days):
+            errors.append(f"{groups_path}: date count disagrees with source rows in {g['id']}")
+        if kind == "PERIOD_REPORT":
+            library_only.update(members)
+            if not g.get("periodStart") or not g.get("periodEnd") or g["periodStart"] > g["periodEnd"]:
+                errors.append(f"{groups_path}: invalid period in {g['id']}")
+        elif kind == "VESSEL_DAY":
+            count = g.get("reportedVesselCount")
+            if len(days) != 1 or (count is not None and
+                    (type(count) is not int or count < 1 or not (g.get("reportSourceUrl") or "").startswith("https://"))):
+                errors.append(f"{groups_path}: invalid daily vessel report in {g['id']}")
+        ids = {event_by_id[eid]["assetId"] for eid in members if event_by_id[eid].get("assetId")}
+        # Curated groups may hold several assetIds: aliases of one object, or objects of one type.
+        # An asset must still never be split across markers.
+        many_allowed = str(basis or "").startswith("curated_")
+        if (len(ids) > 1 and not many_allowed) or any(asset_owners.setdefault(asset, g["id"]) != g["id"] for asset in ids):
+            errors.append(f"{groups_path}: conflicting asset identity in {g['id']}")
     stale_refs = sorted(grouped_ids - event_ids)
     if stale_refs:
         errors.append(
@@ -102,7 +140,7 @@ def validate_pair(events_path: Path, groups_path: Path) -> list[str]:
         )
 
     visible_all = simulate_visible_ids(event_ids, groups)
-    missing_from_ui = sorted(event_ids - visible_all)
+    missing_from_ui = sorted((event_ids - library_only) - visible_all)
     if missing_from_ui:
         errors.append(
             f"{events_path}: {len(missing_from_ui)} events are not visible in all-map simulation; "
@@ -111,7 +149,7 @@ def validate_pair(events_path: Path, groups_path: Path) -> list[str]:
 
     for category in sorted({event.get("category") for event in events if event.get("category")}):
         filtered_ids = {event["id"] for event in events if event.get("category") == category}
-        missing_filtered = sorted(filtered_ids - simulate_visible_ids(filtered_ids, groups))
+        missing_filtered = sorted((filtered_ids - library_only) - simulate_visible_ids(filtered_ids, groups))
         if missing_filtered:
             errors.append(
                 f"{events_path}: category {category} hides {len(missing_filtered)} events; "
@@ -119,7 +157,7 @@ def validate_pair(events_path: Path, groups_path: Path) -> list[str]:
             )
 
     naval_ids = {event["id"] for event in events if event.get("category") in NAVAL_FLEET_CATEGORIES}
-    missing_naval = sorted(naval_ids - simulate_visible_ids(naval_ids, groups))
+    missing_naval = sorted((naval_ids - library_only) - simulate_visible_ids(naval_ids, groups))
     if missing_naval:
         errors.append(
             f"{events_path}: naval fleet aggregate filter hides {len(missing_naval)} events; "

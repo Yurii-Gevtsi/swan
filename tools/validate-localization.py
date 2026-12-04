@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Validate localized content for mojibake and missing English translations."""
+"""Validate localized content for broken text and missing English translations.
+
+Broken text is mojibake or letters lost as "???" (tools/text_integrity.py), in any
+string of the data files, the map marker registry and the agent instructions.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from text_integrity import find_damage, text_damage  # noqa: E402
 
 
 UKRAINIAN_LETTERS = set(
@@ -45,6 +52,10 @@ DEFAULT_TEXT_FILES = (
 DEFAULT_JSON_GLOBS = (
     "app/src/main/assets/*.json",
     "data/final/*.json",
+    # Map marker registry and group hints: JSON kept as .json.txt (finalize cleanup
+    # deletes stray *.json under data/); group names are shown on the map.
+    "data/map_object_groups.json.txt",
+    "data/map_group_hints.json.txt",
 )
 SITE_DATA_GLOBS = (
     "site/data/*.json",
@@ -119,7 +130,10 @@ def validate_text_file(path: Path) -> list[Finding]:
         return [Finding(path, "file", f"cannot be decoded as UTF-8: {exc}")]
 
     for index, line in enumerate(text.splitlines(), start=1):
-        if looks_like_mojibake(line):
+        reason = text_damage(line)
+        if reason:
+            push_finding(findings, seen, path, f"line {index}", f"{reason}: {line.strip()[:160]}")
+        elif looks_like_mojibake(line):
             push_finding(
                 findings,
                 seen,
@@ -127,8 +141,8 @@ def validate_text_file(path: Path) -> list[Finding]:
                 f"line {index}",
                 f"possible mojibake: {line.strip()[:160]}",
             )
-            if len(findings) >= 8:
-                break
+        if len(findings) >= 8:
+            break
     return findings
 
 
@@ -167,6 +181,9 @@ def validate_json_file(path: Path) -> list[Finding]:
     except json.JSONDecodeError as exc:
         push_finding(findings, seen, path, "file", f"invalid JSON: {exc}")
         return findings
+
+    for json_path, value, reason in find_damage(payload):
+        push_finding(findings, seen, path, json_path, f"{reason}: {value.strip()[:80]}")
 
     for json_path, node in walk_json(payload):
         if not isinstance(node, dict):

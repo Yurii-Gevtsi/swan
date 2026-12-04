@@ -9,8 +9,14 @@ sources, and upserts everything into:
   data/final/wikipedia_citation_sources.json      (sources)
   app/src/main/assets/wikipedia_citation_sources.json
 
-Entries that duplicate an already known event (same date + Ukrainian title) are
-skipped and reported. Run finalize-data.ps1 afterwards (publish-weekly.ps1 does
+Entries that duplicate an already known event are skipped and reported with the id
+of the record they repeat: the same date and Ukrainian title, or a near-duplicate
+(see `is_fuzzy_duplicate`: the same day's record of the same object in other words,
+or a record of the same object that cites the same source, wherever it is placed). An entry whose text was broken by an encoding error (mojibake,
+or letters lost as "???") is an error: nothing of it is imported. An entry's optional `mapGroupUk` (and `mapGroupEn`) ties it to a
+map marker group by name; it is kept in data/map_group_hints.json.txt for
+assign-map-groups.py. The report shows, for every new record, whether it joins an
+existing marker or starts a new one. Run finalize-data.ps1 afterwards (publish-weekly.ps1 does
 both).
 """
 
@@ -22,13 +28,18 @@ import sys
 import unicodedata
 from pathlib import Path
 
+import copy
+
 import category_taxonomy as tax
+import map_groups as mg
+from text_integrity import find_damage
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANUAL_ADDITIONS = REPO_ROOT / "data" / "final" / "osint_events_manual_additions.json"
 FINAL_EVENTS = REPO_ROOT / "data" / "final" / "osint_events.json"
 FINAL_SOURCES = REPO_ROOT / "data" / "final" / "wikipedia_citation_sources.json"
 ASSET_SOURCES = REPO_ROOT / "app" / "src" / "main" / "assets" / "wikipedia_citation_sources.json"
+MAP_GROUP_HINTS = REPO_ROOT / "data" / "map_group_hints.json.txt"
 
 CATEGORIES = {
     "INFRASTRUCTURE_DISRUPTION", "FUEL_SUPPLY_DISRUPTION", "REGIONAL_FISCAL_STRESS",
@@ -80,6 +91,8 @@ CATEGORY_DEFAULTS = {
     "SHADOW_FLEET_DISRUPTION": ("MARITIME", "BLACK_SEA", "MARITIME_REGIONAL"),
     "SHADOW_FLEET_SANCTIONS": ("SANCTIONS_ENFORCEMENT", "GLOBAL_SHIPPING", "GLOBAL_SHIPPING_GENERAL"),
     "VESSEL_SEIZURE_OR_DETENTION": ("SANCTIONS_ENFORCEMENT", "EUROPEAN_WATERS", "MARITIME_REGIONAL"),
+    "VESSEL_INSPECTION": ("SANCTIONS_ENFORCEMENT", "EUROPEAN_WATERS", "MARITIME_REGIONAL"),
+    "VESSEL_FINE": ("SANCTIONS_ENFORCEMENT", "EUROPEAN_WATERS", "MARITIME_REGIONAL"),
     "VESSEL_DEREGISTRATION": ("SANCTIONS_ENFORCEMENT", "GLOBAL_SHIPPING", "GLOBAL_SHIPPING_GENERAL"),
     "PORT_LOGISTICS_DISRUPTION": ("PORT_INFRASTRUCTURE", "BLACK_SEA", "MARITIME_REGIONAL"),
     "ENERGY_EXPORT_DISRUPTION": ("ENERGY_EXPORT", "RUSSIA_INTERNAL", "REGION_LEVEL"),
@@ -137,11 +150,14 @@ def dedupe_key(date, title_uk):
 
 
 # Secondary dedup: catches the same event phrased differently across an
-# overlapping collection ("НПЗ у Рязані" vs "Рязанський НПЗ"). Two entries are
-# the same when they share a day, sit within FUZZY_KM of each other, and share
-# a distinctive title word — proximity alone is not enough because different
-# objects share an oblast-centre coordinate.
+# overlapping collection ("НПЗ у Рязані" vs "Рязанський НПЗ"). Two records are
+# candidates when they share a day and a canonical category, sit within FUZZY_KM
+# of each other, and share a distinctive title word — proximity alone is not
+# enough because different objects share an oblast-centre coordinate. A shared
+# word proves one object only when it names the object: the name of the place
+# (any word of either location label) is shared by every object there.
 FUZZY_KM = 25.0
+PLACE_PREFIX = 5  # letters that identify a place word whatever its case ending ("Стерлітамаку")
 _GENERIC_TOKENS = {
     "нпз", "завод", "база", "нафтобаза", "станція", "склад", "термінал", "об", "єкт",
     "обєкт", "судно", "танкер", "міст", "море", "моря", "область", "обл", "край",
@@ -173,15 +189,115 @@ def haversine_km(lat1, lng1, lat2, lng2):
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
-def is_fuzzy_duplicate(date, lat, lng, tokens, category, index_by_date):
-    # Same day + same canonical category + close + a shared title word.
-    # The category guard stops a refinery and a substation in the same city
-    # (which share the place name) from being merged.
-    for elat, elng, etokens, ecategory in index_by_date.get(date, ()):
-        if (ecategory == category and tokens & etokens
-                and haversine_km(lat, lng, elat, elng) <= FUZZY_KM):
-            return True
-    return False
+def place_prefixes(*labels):
+    """Word prefixes of the places a location label names ("Стерлітамак, Башкортостан")."""
+    return {tok[:PLACE_PREFIX] for tok in title_tokens(*labels)}
+
+
+def object_words(tokens, places):
+    """Title words that are not the name of a place."""
+    return {tok for tok in tokens if tok[:PLACE_PREFIX] not in places}
+
+
+def source_key(url):
+    """A source URL as a comparable key: no scheme, "www.", fragment or trailing slash."""
+    key = str(url or "").strip().lower().split("#", 1)[0]
+    key = re.sub(r"^https?://", "", key)
+    key = re.sub(r"^www\.", "", key)
+    return key.rstrip("/")
+
+
+def dedup_record(event, hint=None, sources=()):
+    """What the fuzzy duplicate check compares; None for a record without coordinates or words.
+
+    `sources` are the URLs the record cites.
+    """
+    try:
+        lat, lng = float(event["lat"]), float(event["lng"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    tokens = title_tokens(event.get("titleUk"), event.get("titleEn"))
+    if not tokens:
+        return None
+    return {
+        "id": event.get("id"), "date": str(event.get("date")), "lat": lat, "lng": lng,
+        "tokens": tokens,
+        "places": place_prefixes(event.get("approximateLocationLabelUk"),
+                                 event.get("approximateLocationLabelEn")),
+        "category": tax.canonical_category(event.get("category"), event=event),
+        "sources": {key for key in map(source_key, sources) if key},
+        "event": event, "hint": hint,
+    }
+
+
+def is_fuzzy_duplicate(record, index_by_date, same_object=None):
+    """The id of the known record of the same day that `record` repeats, or None.
+
+    The category guard stops a refinery and a substation in the same city from being
+    merged. `same_object(record, known)` settles the one case the titles cannot: both
+    name their object, in different words, in the same place.
+
+    Where a record is placed says little when it is generalized to its region's centre,
+    so a report collected twice can land far from its first copy. A record that cites a
+    source of a known record and that the map registry files under the same object
+    repeats it wherever it sits. One article often covers several objects, so a shared
+    source alone is no duplicate.
+    """
+    for known in index_by_date.get(record["date"], ()):
+        if known["category"] != record["category"]:
+            continue
+        if (same_object is not None and record["sources"] & known["sources"]
+                and same_object(record, known)):
+            return known["id"]
+        shared = record["tokens"] & known["tokens"]
+        if not shared or haversine_km(record["lat"], record["lng"], known["lat"], known["lng"]) > FUZZY_KM:
+            continue
+        places = record["places"] | known["places"]
+        ours, theirs = object_words(record["tokens"], places), object_words(known["tokens"], places)
+        # A shared object word, or a record that names nothing but its place ("НПЗ у Рязані").
+        if object_words(shared, places) or not ours or not theirs:
+            return known["id"]
+        # СНХЗ and «Авангард» in Стерлітамак are two plants. Other words for the same plant
+        # are one object only when the map registry files both records under it.
+        if same_object is not None and same_object(record, known):
+            return known["id"]
+    return None
+
+
+class RegistryIdentity:
+    """Whether the map registry files two records under one object marker.
+
+    A record goes where assign-map-groups.py would file it: its own group, the group
+    its `mapGroupUk` names, or the group the matcher finds. Type and topic groups hold
+    many objects, so only object groups count; an unknown object is no match.
+    """
+
+    def __init__(self, events, registry=None):
+        self.events = events
+        self.registry, self.matcher = registry, None
+
+    def group(self, record):
+        if self.matcher is None:  # built on first use: most entries never need it
+            self.registry = self.registry if self.registry is not None else mg.load_registry()
+            self.matcher = mg.GroupMatcher(self.registry, self.events)
+        group = self.matcher.membership.get(record["id"])
+        if group is None and record["hint"]:
+            group = mg.find_group_by_name(self.registry, self.matcher.events, record["hint"], record["event"])
+        elif group is None:
+            group, _ = self.matcher.match(record["event"])
+        return group if group is not None and group["level"] == "object" else None
+
+    def __call__(self, record, known):
+        group = self.group(record)
+        return group is not None and group is self.group(known)
+
+
+def entry_damage(entry):
+    """Why the entry's text is broken by an encoding error, or None (tools/text_integrity.py)."""
+    for path, value, reason in find_damage(entry, "entry"):
+        return (f"{path[len('entry.'):]} is {reason}: {value[:40]!r}. Write the input file as "
+                "UTF-8 with a file editor or a script file, not as text inside a PowerShell command")
+    return None
 
 
 def build_source(entry, today):
@@ -269,6 +385,22 @@ def build_event(entry, event_id, source_ids, now_iso):
     }
 
 
+def print_map_groups(new_events, hints):
+    """Preview how finalize will file the new records on the map (nothing is written)."""
+    registry = copy.deepcopy(mg.load_registry())
+    library = load_json(FINAL_EVENTS).get("events", []) if FINAL_EVENTS.is_file() else []
+    known = {e["id"] for e in library}
+    events = library + [e for e in new_events if e["id"] not in known]
+    by_id = {e["id"]: e for e in events}
+    print("Map markers:")
+    for event, group, reason, created in mg.assign_events(registry, events, hints=hints):
+        if event["id"] not in {e["id"] for e in new_events}:
+            continue
+        where = "NEW MARKER" if created else "joins marker"
+        icon = group.get("markerIcon") or mg.group_icon(group, [by_id[i] for i in group["eventIds"] if i in by_id])
+        print(f"  > {event['titleUk']} -> {where} «{group['nameUk']}» ({reason}; icon {icon})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="Weekly input JSON file")
@@ -295,36 +427,44 @@ def main():
     known_keys = {dedupe_key(e.get("date"), e.get("titleUk")) for e in manual.get("events", [])}
     known_ids = {e.get("id") for e in manual.get("events", [])}
 
-    # Per-date spatial/token index for the fuzzy duplicate check.
-    index_by_date = {}
-
-    def index_event(event):
-        try:
-            lat, lng = float(event["lat"]), float(event["lng"])
-        except (KeyError, TypeError, ValueError):
-            return
-        tokens = title_tokens(event.get("titleUk"), event.get("titleEn"))
-        if tokens:
-            cat = tax.canonical_category(event.get("category"), event=event)
-            index_by_date.setdefault(str(event.get("date")), []).append((lat, lng, tokens, cat))
-
-    for event in manual.get("events", []):
-        index_event(event)
-    if FINAL_EVENTS.is_file():
-        for event in load_json(FINAL_EVENTS).get("events", []):
-            known_keys.add(dedupe_key(event.get("date"), event.get("titleUk")))
-            known_ids.add(event.get("id"))
-            index_event(event)
-
     sources_snapshot = load_json(FINAL_SOURCES) if FINAL_SOURCES.is_file() else {
         "schemaVersion": 1, "recordCount": 0, "sources": [],
     }
     sources_by_url = {s.get("sourceUrl"): s for s in sources_snapshot.get("sources", [])}
     sources_by_id = {s.get("sourceId"): s for s in sources_snapshot.get("sources", [])}
 
+    def cited_urls(event):
+        ids = [x.strip() for x in str(event.get("sources") or "").split(",") if x.strip()]
+        return [sources_by_id[x].get("sourceUrl") for x in ids if x in sources_by_id]
+
+    # Per-date spatial/token index for the fuzzy duplicate check.
+    index_by_date = {}
+
+    def index_event(event, hint=None):
+        record = dedup_record(event, hint, cited_urls(event))
+        if record is not None:
+            index_by_date.setdefault(record["date"], []).append(record)
+
+    library = {}
+    for event in manual.get("events", []):
+        index_event(event)
+        library[event.get("id")] = event
+    if FINAL_EVENTS.is_file():
+        for event in load_json(FINAL_EVENTS).get("events", []):
+            known_keys.add(dedupe_key(event.get("date"), event.get("titleUk")))
+            known_ids.add(event.get("id"))
+            index_event(event)
+            library[event.get("id")] = event
+    same_object = RegistryIdentity(list(library.values()))
+
     added, skipped, errors = [], [], []
+    new_events, hints = [], {}
     for index, entry in enumerate(entries, start=1):
         label = entry.get("objectNameUk") or entry.get("objectName") or f"entry #{index}"
+        damage = entry_damage(entry)
+        if damage:
+            errors.append(f"entry #{index} ({entry.get('objectNameEn') or 'no objectNameEn'}): {damage}")
+            continue
 
         category = normalize_category(entry.get("category"))
         if category is None:
@@ -350,14 +490,18 @@ def main():
             skipped.append(f"{label} ({date}): already present, skipped")
             continue
 
-        entry_tokens = title_tokens(
-            entry.get("objectNameUk"), entry.get("objectName"), entry.get("objectNameEn"))
-        entry_canonical = tax.canonical_category(
-            category,
-            text=f"{entry.get('objectNameUk') or ''} {entry.get('objectNameEn') or ''} {entry.get('impactTags') or ''}")
-        if entry_tokens and is_fuzzy_duplicate(
-                date, float(entry["lat"]), float(entry["lng"]), entry_tokens, entry_canonical, index_by_date):
-            skipped.append(f"{label} ({date}): near-duplicate of an existing event, skipped")
+        base_event_id = f"event_{date.replace('-', '')}_wk_{slugify(entry.get('objectNameEn') or label)}"
+        event_id = base_event_id
+        suffix = 2
+        while event_id in known_ids:
+            event_id = f"{base_event_id}_{suffix}"
+            suffix += 1
+        event = build_event(entry, event_id, [], now_iso)
+        hint = str(entry.get("mapGroupUk") or "").strip()
+        record = dedup_record(event, hint, [(entry.get("source") or {}).get("url")])
+        repeated = is_fuzzy_duplicate(record, index_by_date, same_object) if record is not None else None
+        if repeated:
+            skipped.append(f"{label} ({date}): near-duplicate of {repeated}, skipped")
             continue
 
         new_source = build_source(entry, today)
@@ -383,26 +527,24 @@ def main():
             errors.append(f"{label}: source.url is required")
             continue
 
-        base_event_id = f"event_{date.replace('-', '')}_wk_{slugify(entry.get('objectNameEn') or label)}"
-        event_id = base_event_id
-        suffix = 2
-        while event_id in known_ids:
-            event_id = f"{base_event_id}_{suffix}"
-            suffix += 1
-
-        event = build_event(entry, event_id, source_ids, now_iso)
+        event["sources"] = ", ".join(source_ids)
         manual["events"].append(event)
+        new_events.append(event)
+        if hint:
+            hints[event_id] = {"nameUk": hint,
+                               "nameEn": str(entry.get("mapGroupEn") or entry.get("objectNameEn") or "").strip()}
         known_keys.add(key)
         known_ids.add(event_id)
-        if entry_tokens:
-            index_by_date.setdefault(date, []).append(
-                (float(entry["lat"]), float(entry["lng"]), entry_tokens, entry_canonical))
+        if record is not None:
+            index_by_date.setdefault(date, []).append(record)
         added.append(f"{event_id}: {label} ({date})")
 
     print(f"Input entries: {len(entries)}")
     print(f"Added events:  {len(added)}")
     for line in added:
         print(f"  + {line}")
+    if new_events:
+        print_map_groups(new_events, hints)
     if skipped:
         print(f"Skipped (duplicates): {len(skipped)}")
         for line in skipped:
@@ -423,6 +565,12 @@ def main():
     manual["generatedAt"] = now_iso
     save_json(MANUAL_ADDITIONS, manual)
     print(f"Updated {MANUAL_ADDITIONS}")
+
+    if hints:
+        stored = load_json(MAP_GROUP_HINTS) if MAP_GROUP_HINTS.is_file() else {}
+        stored.update(hints)
+        save_json(MAP_GROUP_HINTS, stored)
+        print(f"Updated {MAP_GROUP_HINTS}")
 
     sources_snapshot["recordCount"] = len(sources_snapshot["sources"])
     save_json(FINAL_SOURCES, sources_snapshot)

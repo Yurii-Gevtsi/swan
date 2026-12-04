@@ -452,6 +452,13 @@ def write_citation_source_registry() -> dict[str, Any]:
             snapshot = json.loads(path.read_text(encoding="utf-8"))
             records.extend(snapshot.get("records", []))
     registry = build_citation_source_registry(records)
+    if CITATION_SOURCES_FILE.is_file():
+        catalog = json.loads(CITATION_SOURCES_FILE.read_text(encoding="utf-8-sig"))
+        # Other importers and manual reviews maintain the rest of the catalog.
+        retained = [source for source in catalog["sources"]
+                    if not source["sourceId"].startswith("source_wiki_reference_")]
+        registry["sources"].extend(retained)
+        registry["recordCount"] = len(registry["sources"])
     serialized = json.dumps(registry, ensure_ascii=False, indent=2) + "\n"
     CITATION_SOURCES_FILE.write_text(serialized, encoding="utf-8")
     APP_CITATION_SOURCES_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -801,12 +808,19 @@ def main() -> None:
     existing_manual = {"schemaVersion": 1, "sourceFile": "manual_additions", "events": []}
     if MANUAL_EVENTS.exists():
         existing_manual = json.loads(MANUAL_EVENTS.read_text(encoding="utf-8"))
+    reviewed_asset_ids = {
+        event["id"]: event["assetId"]
+        for event in existing_manual.get("events", [])
+        if event.get("id") and event.get("assetId")
+    }
     by_id = {
         event.get("id"): event
         for event in existing_manual.get("events", [])
         if event.get("id") and not is_current_page_event(event)
     }
     for event in app_events:
+        if not event.get("assetId") and event["id"] in reviewed_asset_ids:
+            event["assetId"] = reviewed_asset_ids[event["id"]]
         by_id[event["id"]] = event
     manual_payload = {
         "schemaVersion": 1,

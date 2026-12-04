@@ -40,7 +40,13 @@ data class MapEventGroupDefinition(
     val lng: Double,
     val titleUk: String,
     val titleEn: String,
-    val aggregationType: String? = null
+    val aggregationType: String? = null,
+    val reportedVesselCount: Int? = null,
+    val reportSourceUrl: String? = null,
+    val reportNoteUk: String? = null,
+    val reportNoteEn: String? = null,
+    val groupingBasis: String? = null,
+    val markerIcon: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -127,7 +133,10 @@ object AssetDataLoader {
         return try {
             val json = readJson(context, MAP_EVENT_GROUPS_ASSET)
             val adapter = moshi.adapter(MapEventGroupsSnapshot::class.java)
-            val snapshot = adapter.fromJson(json)
+            val downloaded = adapter.fromJson(json)
+            val snapshot = if (downloaded != null && downloaded.schemaVersion >= 2) downloaded else {
+                context.assets.open(MAP_EVENT_GROUPS_ASSET).bufferedReader().use { adapter.fromJson(it.readText()) }
+            }
             Log.i(TAG, "Loaded ${snapshot?.groups?.size ?: 0} map event groups from $MAP_EVENT_GROUPS_ASSET")
             snapshot
         } catch (error: Exception) {

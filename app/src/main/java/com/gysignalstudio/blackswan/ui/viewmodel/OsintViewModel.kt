@@ -37,7 +37,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
     val selectedVerificationStatus = MutableStateFlow<String?>(null)
     val selectedRegionId = MutableStateFlow<String?>(null)
     val selectedMaritimeAreaId = MutableStateFlow<String?>(null)
-    val selectedYear = MutableStateFlow<String?>(null) // null means All years
+    val selectedPeriod = MutableStateFlow(PeriodFilter.ALL)
     val startDateFilter = MutableStateFlow<String?>(null) // YYYY-MM-DD
     val endDateFilter = MutableStateFlow<String?>(null)
 
@@ -93,7 +93,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
             selectedVerificationStatus,
             selectedRegionId,
             selectedMaritimeAreaId,
-            selectedYear,
+            selectedPeriod,
             startDateFilter,
             endDateFilter
         ) { args ->
@@ -106,7 +106,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
             val verStatus = args[6] as String?
             val region = args[7] as String?
             val maritime = args[8] as String?
-            val year = args[9] as String?
+            val period = args[9] as PeriodFilter
             val start = args[10] as String?
             val end = args[11] as String?
 
@@ -127,7 +127,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
                 val matchesVerStatus = verStatus == null || event.verificationStatus == verStatus
                 val matchesRegion = region == null || event.regionId == region
                 val matchesMaritime = maritime == null || event.maritimeAreaId == maritime
-                val matchesYear = year == null || event.date.startsWith("$year-")
+                val matchesPeriod = period.contains(event.date)
 
                 val matchesDate = when {
                     start != null && end != null -> event.date >= start && event.date <= end
@@ -137,7 +137,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 matchesQuery && matchesCategory && matchesTheater && matchesScope &&
-                        matchesSeverity && matchesVerStatus && matchesRegion && matchesMaritime && matchesYear && matchesDate
+                        matchesSeverity && matchesVerStatus && matchesRegion && matchesMaritime && matchesPeriod && matchesDate
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     }
@@ -187,7 +187,7 @@ class OsintViewModel(application: Application) : AndroidViewModel(application) {
         selectedVerificationStatus.value = null
         selectedRegionId.value = null
         selectedMaritimeAreaId.value = null
-        selectedYear.value = null
+        selectedPeriod.value = PeriodFilter.ALL
         startDateFilter.value = null
         endDateFilter.value = null
     }
@@ -261,6 +261,8 @@ private val CHIP_CATEGORY_GROUPS = mapOf(
         "SHADOW_FLEET_DISRUPTION",
         "SHADOW_FLEET_SANCTIONS",
         "VESSEL_SEIZURE_OR_DETENTION",
+        "VESSEL_INSPECTION",
+        "VESSEL_FINE",
         "VESSEL_DEREGISTRATION"
     )
 )

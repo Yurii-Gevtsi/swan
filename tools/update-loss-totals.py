@@ -5,8 +5,8 @@ Writes the same schema to both data/final/loss_totals.json (source of record)
 and app/src/main/assets/loss_totals.json (bundled asset; publish-weekly.ps1
 copies it into site/data so the app can sync it without a store release).
 
-Usage: see LOSS_TOTALS_INSTRUCTIONS.md for how the headless agent is expected
-to gather the numbers before calling this script.
+Usage: see the repository-root LOSS_TOTALS_INSTRUCTIONS.md for how the OpenAI
+Luna agent is expected to gather the numbers before calling this script.
 """
 
 import argparse
@@ -44,6 +44,11 @@ def main():
     parser.add_argument("--as-of-en", required=True, help='e.g. "16 August 2026"')
     parser.add_argument("--source-name", required=True)
     parser.add_argument("--source-url", required=True)
+    parser.add_argument(
+        "--allow-official-corrections",
+        action="store_true",
+        help="allow decreases when an official source revises cumulative totals",
+    )
     for key, _, label_en in CATEGORIES:
         parser.add_argument(f"--{key.replace('_', '-')}", type=int, required=True, help=label_en)
     args = parser.parse_args()
@@ -60,22 +65,24 @@ def main():
 
     # Losses are a running cumulative count; refuse an accidental regression
     # against whichever snapshot (asset or data/final) is currently on disk.
-    for existing_path in (ASSET_OUTPUT, FINAL_OUTPUT):
-        if existing_path.is_file():
-            try:
-                previous = json.loads(existing_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                continue
-            previous_by_key = {e["key"]: e["value"] for e in previous.get("totals", [])}
-            for entry in totals:
-                prev_value = previous_by_key.get(entry["key"])
-                if prev_value is not None and entry["value"] < prev_value:
-                    parser.error(
-                        f"{entry['key']}: new value {entry['value']} is lower than the "
-                        f"current {prev_value} in {existing_path.name} - refusing to publish "
-                        "a regression. Pass the correct cumulative total."
-                    )
-            break
+    if not args.allow_official_corrections:
+        for existing_path in (ASSET_OUTPUT, FINAL_OUTPUT):
+            if existing_path.is_file():
+                try:
+                    previous = json.loads(existing_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError):
+                    continue
+                previous_by_key = {e["key"]: e["value"] for e in previous.get("totals", [])}
+                for entry in totals:
+                    prev_value = previous_by_key.get(entry["key"])
+                    if prev_value is not None and entry["value"] < prev_value:
+                        parser.error(
+                            f"{entry['key']}: new value {entry['value']} is lower than the "
+                            f"current {prev_value} in {existing_path.name} - refusing to publish "
+                            "a regression. Pass the correct cumulative total or use "
+                            "--allow-official-corrections for a verified official revision."
+                        )
+                break
 
     payload = {
         "schemaVersion": 1,

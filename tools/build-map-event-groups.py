@@ -7,11 +7,15 @@ import argparse
 import hashlib
 import json
 import re
-import unicodedata
-from collections import defaultdict
+import sys
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import map_groups as mg  # noqa: E402
+from map_groups import APP_ASSETS, area_names, map_area, normalize_title  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,27 +34,46 @@ GENERIC_TOKENS = {
     "родовище", "р-ще", "імені", "ім",
 }
 
+SANCTIONS_CATEGORIES = {
+    "SANCTIONS_IMPACT", "SHADOW_FLEET_SANCTIONS", "VESSEL_SEIZURE_OR_DETENTION",
+    "VESSEL_DEREGISTRATION", "VESSEL_INSPECTION", "VESSEL_FINE",
+}
+
 UNNAMED_SHADOW_FLEET_CLUSTERS = {
     "azov_sea_general": {
         "lat": 45.75,
         "lng": 36.90,
-        "titleUk": "Безіменні судна тіньового флоту — Азовське море",
-        "titleEn": "Unnamed shadow fleet vessels — Sea of Azov",
     },
     "black_sea_general": {
         "lat": 43.50,
         "lng": 34.00,
-        "titleUk": "Безіменні судна тіньового флоту — Чорне море",
-        "titleEn": "Unnamed shadow fleet vessels — Black Sea",
     },
 }
 
 
-def normalize_title(value: str) -> str:
-    value = unicodedata.normalize("NFKC", value or "").lower().replace("ё", "е")
-    value = value.replace("’", "'").replace("`", "'")
-    value = re.sub(r"[^0-9a-zа-яіїєґ'\s]+", " ", value, flags=re.IGNORECASE)
-    return re.sub(r"\s+", " ", value).strip()
+DEFAULT_CURATED = mg.REGISTRY_PATH
+
+PRECISION_RANK = {"CITY_OR_REGION_ANCHOR": 3, "MARITIME_REGIONAL": 2, "REGION_LEVEL": 1}
+
+
+def load_curated(path: Path | None) -> list[dict]:
+    if not path or not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8")).get("groups", [])
+
+
+def curated_representative(members: list[dict], group: dict) -> dict:
+    """The record that places and styles the marker: a precise, on-topic, recent one."""
+    category_votes = Counter(e["category"] for e in members)
+    name = group["nameUk"]
+    return max(members, key=lambda e: (
+        not str(e.get("eventScope") or "").startswith("SANCTIONS") and "SANCTION" not in e["category"],
+        bool(e.get("regionId") or e.get("maritimeAreaId")),
+        PRECISION_RANK.get(e.get("precision"), 0),
+        category_votes[e["category"]],
+        str(e.get("titleUk") or "").strip() == name,
+        e["date"], title_score(e),
+    ))
 
 
 def tokens(value: str) -> set[str]:
@@ -76,7 +99,12 @@ def is_unnamed_shadow_fleet(event: dict[str, Any]) -> bool:
     if not is_shadow_fleet(event):
         return False
     title = normalize_title(f"{event.get('titleUk') or ''} {event.get('titleEn') or ''}")
-    return any(marker in title for marker in ("без назви", "unnamed", "no name"))
+    en = normalize_title(event.get("titleEn") or "")
+    kinds = {"tanker", "tug", "ship", "vessel", "carrier", "ferry", "watercraft", "танкер", "буксир", "судно", "пором", "суховантаж"}
+    return bool(tokens(title) & kinds) and (
+        any(marker in title for marker in ("без назви", "unnamed", "untitled", "no name"))
+        or en in {"gas tanker", "oil tanker", "tanker", "dry cargo ship", "tug", "ferry"}
+    )
 
 
 def named_shadow_fleet_identity(event: dict[str, Any]) -> str | None:
@@ -86,7 +114,12 @@ def named_shadow_fleet_identity(event: dict[str, Any]) -> str | None:
     quoted = re.search(r"[«\"]([^»\"]+)[»\"]", title)
     if not quoted:
         return None
-    return normalize_title(quoted.group(1)) or None
+    prefix = normalize_title(title[:quoted.start()]).split()
+    kinds = {"танкер": "tanker", "tanker": "tanker", "буксир": "tug", "tug": "tug",
+             "суховантаж": "cargo", "пором": "ferry", "ferry": "ferry", "судно": "vessel", "ship": "vessel"}
+    kind = kinds.get(prefix[-1]) if prefix else None
+    name = normalize_title(quoted.group(1))
+    return f"{kind}|{name}" if kind and name else None
 
 
 def title_score(event: dict[str, Any]) -> tuple[int, int, int, str]:
@@ -96,198 +129,179 @@ def title_score(event: dict[str, Any]) -> tuple[int, int, int, str]:
     return (len(distinctive(title_tokens)), len(normalize_title(title)), source_count, str(event.get("id") or ""))
 
 
-def strict_same_object(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    if location_key(left) != location_key(right):
-        return False
-    left_asset = str(left.get("assetId") or "").strip()
-    right_asset = str(right.get("assetId") or "").strip()
-    if left_asset and left_asset == right_asset:
-        return True
-
-    left_title = normalize_title(str(left.get("titleUk") or left.get("titleEn") or ""))
-    right_title = normalize_title(str(right.get("titleUk") or right.get("titleEn") or ""))
-    if not left_title or not right_title:
-        return False
-    if left_title == right_title:
-        return True
-
-    left_ordinal = re.search(r"#\s*(\d+)", str(left.get("titleUk") or left.get("titleEn") or ""))
-    right_ordinal = re.search(r"#\s*(\d+)", str(right.get("titleUk") or right.get("titleEn") or ""))
-    if left_ordinal and right_ordinal and left_ordinal.group(1) != right_ordinal.group(1):
-        return False
-
-    left_tokens = tokens(left_title)
-    right_tokens = tokens(right_title)
-    shared_distinctive = distinctive(left_tokens) & distinctive(right_tokens)
-    if not shared_distinctive:
-        return False
-
-    shorter, longer = (left_tokens, right_tokens) if len(left_tokens) <= len(right_tokens) else (right_tokens, left_tokens)
-    if shorter <= longer:
-        return bool(distinctive(shorter))
-    return False
+AREA_CODES = {"azov_sea_general": "azov", "black_sea_general": "black"}
+AREA_LABELS = {"black": ("Чорне море", "Black Sea"), "azov": ("Азовське море", "Sea of Azov"),
+               "both": ("Азовське й Чорне моря", "Azov and Black seas")}
 
 
-def generic_alias(short_event: dict[str, Any], detailed_event: dict[str, Any]) -> bool:
-    if short_event.get("date") != detailed_event.get("date"):
-        return False
-    short_tokens = tokens(str(short_event.get("titleUk") or short_event.get("titleEn") or ""))
-    detailed_tokens = tokens(str(detailed_event.get("titleUk") or detailed_event.get("titleEn") or ""))
-    if not short_tokens or short_tokens == detailed_tokens or not short_tokens < detailed_tokens:
-        return False
-    return not distinctive(short_tokens)
-
-
-class DisjointSet:
-    def __init__(self, size: int) -> None:
-        self.parent = list(range(size))
-
-    def find(self, item: int) -> int:
-        while self.parent[item] != item:
-            self.parent[item] = self.parent[self.parent[item]]
-            item = self.parent[item]
-        return item
-
-    def union(self, left: int, right: int) -> None:
-        left_root = self.find(left)
-        right_root = self.find(right)
-        if left_root != right_root:
-            self.parent[right_root] = left_root
-
-
-def build_groups(events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    dsu = DisjointSet(len(events))
-
-    unnamed_by_area: dict[str, list[int]] = defaultdict(list)
-    named_vessels: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for index, event in enumerate(events):
-        maritime_area_id = str(event.get("maritimeAreaId") or "")
-        if is_unnamed_shadow_fleet(event) and maritime_area_id in UNNAMED_SHADOW_FLEET_CLUSTERS:
-            unnamed_by_area[maritime_area_id].append(index)
-            continue
-        vessel_identity = named_shadow_fleet_identity(event)
-        if vessel_identity:
-            named_vessels[(maritime_area_id, vessel_identity)].append(index)
-
-    for indexes in [*unnamed_by_area.values(), *named_vessels.values()]:
-        for index in indexes[1:]:
-            dsu.union(indexes[0], index)
-
-    location_indexes: dict[str, list[int]] = defaultdict(list)
-    for index, event in enumerate(events):
-        location_indexes[location_key(event)].append(index)
-
-    for indexes in location_indexes.values():
-        for offset, left_index in enumerate(indexes):
-            for right_index in indexes[offset + 1:]:
-                if strict_same_object(events[left_index], events[right_index]):
-                    dsu.union(left_index, right_index)
-
-    ambiguous_aliases: list[str] = []
-    initial_roots: dict[int, list[int]] = defaultdict(list)
-    for index in range(len(events)):
-        initial_roots[dsu.find(index)].append(index)
-
-    # A generic same-day title such as "factory" may join a detailed object only
-    # when there is exactly one plausible detailed group at that map position.
-    for root, indexes in list(initial_roots.items()):
-        representative_index = max(indexes, key=lambda item: title_score(events[item]))
-        representative = events[representative_index]
-        if distinctive(tokens(str(representative.get("titleUk") or representative.get("titleEn") or ""))):
-            continue
-        candidates: set[int] = set()
-        for other_root, other_indexes in initial_roots.items():
-            if other_root == root:
-                continue
-            other_representative = events[max(other_indexes, key=lambda item: title_score(events[item]))]
-            if location_key(representative) != location_key(other_representative):
-                continue
-            if any(generic_alias(events[left], events[right]) for left in indexes for right in other_indexes):
-                candidates.add(other_root)
-        if len(candidates) == 1:
-            dsu.union(root, next(iter(candidates)))
-        elif len(candidates) > 1:
-            ambiguous_aliases.append(
-                f"{representative.get('date')} | {location_key(representative)} | "
-                f"{representative.get('titleUk')} | candidates={len(candidates)}"
-            )
-
-    final_roots: dict[int, list[int]] = defaultdict(list)
-    for index in range(len(events)):
-        final_roots[dsu.find(index)].append(index)
-
-    groups: list[dict[str, Any]] = []
-    for indexes in final_roots.values():
-        members = [events[index] for index in indexes]
-        representative = max(members, key=title_score)
-        cluster_area_id = str(representative.get("maritimeAreaId") or "")
-        is_unnamed_cluster = len(members) > 1 and all(is_unnamed_shadow_fleet(member) for member in members)
-        by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for member in members:
-            by_date[str(member.get("date") or "")].append(member)
-        occurrence_events = [max(items, key=title_score) for _, items in sorted(by_date.items(), reverse=True)]
-        if is_unnamed_cluster:
-            cluster = UNNAMED_SHADOW_FLEET_CLUSTERS[cluster_area_id]
-            group_id = f"map_group_unnamed_shadow_fleet_{cluster_area_id}"
-            group_lat = cluster["lat"]
-            group_lng = cluster["lng"]
-            group_title_uk = cluster["titleUk"]
-            group_title_en = cluster["titleEn"]
-            occurrence_events = sorted(members, key=lambda item: (str(item.get("date") or ""), str(item.get("id") or "")), reverse=True)
-            hit_count = len(members)
-            aggregation_type = "UNNAMED_SHADOW_FLEET_COUNT"
+def build_groups(events: list[dict], reports: dict, curated: list[dict] | None = None) -> list[dict]:
+    daily = {(row["date"], row["area"]): row for row in reports["dailyReports"]}
+    if len(daily) != len(reports["dailyReports"]):
+        raise ValueError("Duplicate vessel report for the same day and area")
+    summaries = {row["summary"]: row for row in daily.values() if row.get("summary")}
+    periods = {eid: row for row in reports["periodReports"] for eid in [row["summary"], *row["derivedRows"]]}
+    curated_by_key = {g["key"]: g for g in curated or []}
+    membership = {}
+    for group in curated or []:
+        for event_id in group["eventIds"]:
+            if membership.setdefault(event_id, group) is not group:
+                raise ValueError(f"Event {event_id} is listed in two curated groups")
+    groups = defaultdict(list)
+    for event in events:
+        day = event["date"]
+        area = AREA_CODES.get(event.get("maritimeAreaId"))
+        summary = summaries.get(event["id"])
+        asset = (event.get("assetId") or "").strip()
+        title = normalize_title(event.get("titleUk") or event.get("titleEn") or "")
+        if event["id"] in periods:
+            key = ("period", periods[event["id"]]["summary"])
+        elif (group := membership.get(event["id"])) and group["level"] != "object":
+            key = ("curated", group["key"], map_area(event))
+        elif group:
+            key = ("curated", group["key"])
+        elif event.get("eventScope") == "SANCTIONS_ENFORCEMENT" or event["category"] in SANCTIONS_CATEGORIES:
+            key = ("record", event["id"])
+        elif asset:
+            key = ("asset", asset)
+        elif summary:
+            if summary["date"] != day:
+                raise ValueError(f"Source report date disagrees with the event: {event['id']}")
+            key = ("daily", day, summary["area"])
+        elif area and is_unnamed_shadow_fleet(event) and event.get("datePrecision") == "DAY":
+            scope = "both" if (day, "both") in daily and (day, area) not in daily else area
+            key = ("daily", day, scope)
+        elif event.get("maritimeAreaId") and (name := named_shadow_fleet_identity(event)):
+            key = ("vessel", event["maritimeAreaId"], name)
+        elif distinctive(tokens(title)) and not is_unnamed_shadow_fleet(event):
+            key = ("label", event.get("regionId") or event.get("maritimeAreaId") or "",
+                   event["category"], location_key(event), title)
         else:
-            identity = f"{location_key(representative)}|{normalize_title(str(representative.get('titleUk') or representative.get('titleEn') or ''))}"
-            group_id = "map_group_" + hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
-            group_lat = sum(float(member["lat"]) for member in members) / len(members)
-            group_lng = sum(float(member["lng"]) for member in members) / len(members)
-            group_title_uk = representative.get("titleUk") or representative.get("titleEn") or ""
-            group_title_en = representative.get("titleEn") or representative.get("titleUk") or ""
-            hit_count = len(occurrence_events)
-            aggregation_type = None
-        alias_count = 0 if is_unnamed_cluster else sum(max(0, len(items) - 1) for items in by_date.values())
-        groups.append({
-            "id": group_id,
-            "representativeEventId": representative["id"],
-            "eventIds": sorted(member["id"] for member in members),
-            "occurrenceEventIds": [event["id"] for event in occurrence_events],
-            "hitCount": hit_count,
-            "aliasDuplicateCount": alias_count,
-            "lat": group_lat,
-            "lng": group_lng,
-            "titleUk": group_title_uk,
-            "titleEn": group_title_en,
-            "aggregationType": aggregation_type,
+            key = ("record", event["id"])
+        groups[key].append(event)
+
+    result = []
+    for key, members in groups.items():
+        by_date = defaultdict(list)
+        for event in members:
+            by_date[event["date"]].append(event)
+        occurrences = [max(by_date[day], key=title_score) for day in sorted(by_date, reverse=True)]
+        representative = max(members, key=title_score)
+        extra = {}
+        basis = key[0]
+        if key[0] == "daily":
+            _, day, scope = key
+            fact = daily.get((day, scope))
+            if fact:
+                representative = next((e for e in members if e["id"] == fact.get("summary")), representative)
+                extra.update(reportedVesselCount=fact["count"], reportSourceUrl=reports["sources"][fact["source"]])
+                if fact.get("noteUk"):
+                    extra.update(reportNoteUk=fact["noteUk"], reportNoteEn=fact["noteEn"])
+            anchor = UNNAMED_SHADOW_FLEET_CLUSTERS["azov_sea_general" if scope == "azov" else "black_sea_general"]
+            uk, en = AREA_LABELS[scope]
+            extra.update(aggregationType="VESSEL_DAY", lat=anchor["lat"], lng=anchor["lng"],
+                         titleUk=f"Судна тіньового флоту · {day} · {uk}", titleEn=f"Shadow fleet vessels · {day} · {en}")
+        elif key[0] == "curated":
+            group = curated_by_key[key[1]]
+            representative = curated_representative(members, group)
+            if group["level"] == "object":
+                title_uk, title_en = group["nameUk"], group["nameEn"]
+            else:
+                area_uk, area_en = area_names(key[2])
+                title_uk, title_en = f"{group['nameUk']} · {area_uk}", f"{group['nameEn']} · {area_en}"
+                # Different objects of one type: every record is its own occurrence.
+                occurrences = sorted(members, key=lambda e: (e["date"], title_score(e)), reverse=True)
+            icon = group.get("markerIcon") or mg.group_icon(group, members)
+            if not (APP_ASSETS / icon).is_file():
+                raise FileNotFoundError(f"Marker icon for {group['nameUk']!r} is missing: {icon}")
+            extra.update(titleUk=title_uk, titleEn=title_en, curatedGroupKey=group["key"], markerIcon=icon)
+            basis = "curated_" + group["level"]
+        elif key[0] == "period":
+            fact = periods[key[1]]
+            representative = next((e for e in members if e["id"] == fact["summary"]), representative)
+            extra.update(aggregationType="PERIOD_REPORT", reportSourceUrl=reports["sources"][fact["source"]],
+                         periodStart=fact["start"], periodEnd=fact["end"])
+        identity = json.dumps(key, ensure_ascii=False, separators=(",", ":"))
+        result.append({
+            "id": "map_group_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20],
+            "representativeEventId": representative["id"], "eventIds": sorted(e["id"] for e in members),
+            "occurrenceEventIds": [e["id"] for e in occurrences], "hitCount": len(occurrences),
+            "aliasDuplicateCount": 0 if key[0] in {"period", "daily"} else len(members) - len(occurrences),
+            "groupingBasis": basis,
+            "lat": representative["lat"], "lng": representative["lng"],
+            "titleUk": representative.get("titleUk") or representative["titleEn"],
+            "titleEn": representative.get("titleEn") or representative["titleUk"],
+            "aggregationType": None, **extra,
         })
-
-    groups.sort(key=lambda item: (-item["hitCount"], item["titleUk"], item["id"]))
-    return groups, sorted(ambiguous_aliases)
+    return sorted(result, key=lambda g: (-g["hitCount"], g["titleUk"], g["id"]))
 
 
-def write_report(path: Path, events: list[dict[str, Any]], groups: list[dict[str, Any]], ambiguous: list[str]) -> None:
-    repeated = [group for group in groups if group["hitCount"] > 1]
-    aliases = [group for group in groups if group["aliasDuplicateCount"] > 0]
-    lines = [
-        "Map event grouping audit",
-        f"Input events: {len(events)}",
-        f"Object groups: {len(groups)}",
-        f"Objects hit on multiple dates: {len(repeated)}",
-        f"Same-day alias duplicates hidden on map: {sum(group['aliasDuplicateCount'] for group in aliases)}",
-        f"Ambiguous generic aliases left separate: {len(ambiguous)}",
-        "",
-        "Objects hit on multiple dates:",
-    ]
-    lines.extend(
-        f"- {group['hitCount']} hits | {group['titleUk']} | {group['lat']},{group['lng']}"
-        for group in repeated
-    )
-    lines.extend(["", "Same-day alias duplicate groups:"])
-    lines.extend(
-        f"- {group['aliasDuplicateCount']} aliases | {group['titleUk']} | {group['lat']},{group['lng']}"
-        for group in aliases
-    )
-    lines.extend(["", "Ambiguous generic aliases left separate:"])
-    lines.extend(f"- {item}" for item in ambiguous)
+def write_report(path: Path, events: list[dict], groups: list[dict]) -> None:
+    raw = {e["id"]: e for e in events}
+    covered = Counter(eid for g in groups for eid in g["eventIds"])
+    if covered != Counter(e["id"] for e in events) or len(raw) != len(events):
+        raise ValueError("Every source row must belong to exactly one group")
+    categories = Counter(e["category"] for e in events)
+    keyed = Counter(e["category"] for e in events if e.get("assetId"))
+    daily = sorted((g for g in groups if g["aggregationType"] == "VESSEL_DAY"), key=lambda g: g["titleUk"])
+    periods = [g for g in groups if g["aggregationType"] == "PERIOD_REPORT"]
+    ordinary = [g for g in groups if not g["aggregationType"]]
+    repeated_labels = defaultdict(set)
+    for g in ordinary:
+        for eid in g["eventIds"]:
+            e = raw[eid]
+            if not e.get("assetId") and e.get("regionId"):
+                title = normalize_title(e.get("titleUk") or e.get("titleEn") or "")
+                if title:
+                    repeated_labels[e["category"], e["regionId"], title].add(g["id"])
+    catalog_path = DEFAULT_INPUT.with_name("wikipedia_citation_sources.json")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig"))
+    known_sources = {row["sourceId"] for row in catalog["sources"] if row.get("sourceUrl")}
+    model_path = REPO_ROOT / "app/src/main/java/com/gysignalstudio/blackswan/data/model/Models.kt"
+    for block in model_path.read_text(encoding="utf-8").split("SourceEntity(")[1:]:
+        block = block.partition("\n        )")[0]
+        match = re.search(r'sourceId = "(source_[^"]+)"', block)
+        if match and re.search(r'sourceUrl = "https?://', block):
+            known_sources.add(match.group(1))
+    source_sets = [{v.strip() for v in e.get("sources", "").split(",") if v.strip()} for e in events]
+    uncovered_sources = set().union(*source_sets) - known_sources
+    lines = ["Аудит маркерів", f"Записів у бібліотеці — {len(events)}", f"Маркерів — {len(groups)-len(periods)}",
+             f"Добових морських маркерів — {len(daily)}. Вихідних рядків у них — {sum(len(g['eventIds']) for g in daily)}",
+             f"Підсумків за період у бібліотеці — {len(periods)}", f"Записів зі сталим assetId — {sum(keyed.values())}",
+             f"Окремих assetId — {len({e['assetId'] for e in events if e.get('assetId')})}",
+             f"Звичайних маркерів із кількома датами — {sum(g['hitCount'] > 1 for g in ordinary)}",
+             f"Повторених точних назв без assetId в одному регіоні з кількома маркерами — {sum(len(ids)>1 for ids in repeated_labels.values())}",
+             f"Записів без жодного посилання з каталогів застосунку — {sum(not (ids & known_sources) for ids in source_sets)}",
+             f"Ідентифікаторів джерел без URL у каталогах — {len(uncovered_sources)}",
+             "", "Категорія | Усі записи | Зі сталим assetId | Без assetId"]
+    lines += [f"{k} | {n} | {keyed[k]} | {n-keyed[k]}" for k, n in sorted(categories.items())]
+    unresolved = Counter(k[0] for k, ids in repeated_labels.items() if len(ids) > 1)
+    lines += ["", "Повторені назви з кількома маркерами за категоріями"]
+    lines += [f"{k} | {n}" for k, n in sorted(unresolved.items())]
+    basis = Counter(g["groupingBasis"] for g in ordinary if len(g["eventIds"]) > 1)
+    lines += ["", "Звичайні групи з кількома записами за підставою зіставлення",
+              f"Сталий ідентифікатор — {basis['asset']}", f"Назва, тип судна та акваторія — {basis['vessel']}",
+              f"Однакові нормалізована назва, категорія й точка відображення — {basis['label']}",
+              f"Перевірене групування: конкретний об’єкт — {basis['curated_object']}",
+              f"Перевірене групування: тип об’єктів у регіоні — {basis['curated_type']}",
+              f"Перевірене групування: тема повідомлень у регіоні — {basis['curated_topic']}"]
+    curated_markers = [g for g in ordinary if g.get("curatedGroupKey")]
+    general = [g for g in curated_markers if g.get("markerIcon") == mg.GENERAL_ICON]
+    lines += ["", f"Маркерів із перевіреного групування — {len(curated_markers)}",
+              f"Записів у них — {sum(len(g['eventIds']) for g in curated_markers)}",
+              f"Записів поза перевіреним групуванням — {sum(len(g['eventIds']) for g in groups if not g.get('curatedGroupKey'))}",
+              f"Маркерів із загальною іконкою (об’єкт не підпадає під жоден тип іконки) — {len(general)}"]
+    lines += ["", "Ідентифікатори джерел, для яких бракує URL", *sorted(uncovered_sources)]
+    lines += ["", "Добові зведення | Рядків | Усі судна за добовим зведенням | Джерело"]
+    for g in daily:
+        lines.append(f"{g['titleUk']} | {len(g['eventIds'])} | {g.get('reportedVesselCount') or 'невідомо'} | {g.get('reportSourceUrl', 'див. вихідні записи')}")
+        if g.get("reportNoteUk"):
+            lines.append(g["reportNoteUk"])
+    lines += ["", "Підсумки за період | Вихідних рядків | Джерело"]
+    lines += [f"{g['periodStart']} — {g['periodEnd']} | {len(g['eventIds'])} | {g['reportSourceUrl']}" for g in periods]
+    lines += ["", "Кожен вихідний ID входить рівно в одну групу. Перелік ID збережено у map_event_groups.json.",
+              "Лічильник звичайного маркера показує кількість різних дат у бібліотеці; для груп за типом чи темою — кількість записів.",
+              "Добові числа охоплюють усі судна у зведенні й можуть включати іменовані судна з окремими записами.",
+              "Для підприємств виконано локальну перевірку. Незалежна пооб’єктна ідентифікація не проводилася."]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -298,28 +312,34 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--app-output", type=Path, default=DEFAULT_APP_OUTPUT)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
+    parser.add_argument("--curated", type=Path, default=DEFAULT_CURATED)
     args = parser.parse_args()
 
     payload = json.loads(args.input.read_text(encoding="utf-8-sig"))
     events = list(payload.get("events") or [])
-    groups, ambiguous = build_groups(events)
+    reports = json.loads((REPO_ROOT / "data/map_vessel_reports.json.txt").read_text(encoding="utf-8"))
+    curated = load_curated(args.curated)
+    groups = build_groups(events, reports, curated)
     output = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "eventCount": len(events),
         "groupCount": len(groups),
         "groups": groups,
     }
     serialized = json.dumps(output, ensure_ascii=False, indent=2) + "\n"
+    write_report(args.report, events, groups)
     for output_path in (args.output, args.app_output):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(serialized, encoding="utf-8")
-    write_report(args.report, events, groups, ambiguous)
     print(f"Input events: {len(events)}")
     print(f"Map object groups: {len(groups)}")
-    print(f"Objects hit on multiple dates: {sum(group['hitCount'] > 1 for group in groups)}")
+    print(f"Curated groups in use: {len({g['curatedGroupKey'] for g in groups if g.get('curatedGroupKey')})} of {len(curated)}")
+    print(f"Events outside curated groups: {sum(len(g['eventIds']) for g in groups if not g.get('curatedGroupKey'))}")
+    print(f"Markers with multiple recorded dates: {sum(group['hitCount'] > 1 for group in groups)}")
     print(f"Same-day alias duplicates: {sum(group['aliasDuplicateCount'] for group in groups)}")
-    print(f"Ambiguous aliases left separate: {len(ambiguous)}")
+    print(f"Markers with the general icon: {sum(g.get('markerIcon') == mg.GENERAL_ICON for g in groups)}"
+          f" of {sum(1 for g in groups if g.get('markerIcon'))} with a stored icon")
 
 
 if __name__ == "__main__":

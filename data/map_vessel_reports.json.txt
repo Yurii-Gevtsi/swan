@@ -1,0 +1,145 @@
+{
+  "sources": {
+    "july": "https://nv.ua/ukr/amp/operaciya-molochka-sbs-urazili-183-sudna-rf-u-lipni-ta-skorotili-spromozhnosti-kerchenskoji-perepravi-50626337.html",
+    "july15": "https://interfax.com.ua/news/general/1185016.html",
+    "july17": "https://interfax.com.ua/news/general/1185761.html",
+    "aug9": "https://usm.media/sbs-urazili-tri-sudna-tinovogo-flotu-rf-u-chornomu-mori/",
+    "may3": "https://interfax.com.ua/news/general/1164398.html",
+    "aug7": "https://oboronka.mezha.ua/sbs-urazili-tri-sudna-tinovogo-flotu-314003/",
+    "mayDates": "https://apnews.com/article/7705cc7bcdddf607a82c6a7a7d9d0eb0"
+  },
+  "dailyReports": [
+    {
+      "date": "2026-05-03",
+      "area": "black",
+      "count": 2,
+      "source": "may3"
+    },
+    {
+      "date": "2026-05-27",
+      "area": "black",
+      "count": null,
+      "source": "mayDates",
+      "noteUk": "У записах стоїть 27 травня. AP датує повідомлений епізод 28 травня. Кількість за 27 травня залишається відкритою.",
+      "noteEn": "The library records say 27 May. AP dates the reported incident to 28 May. The total for 27 May remains unresolved."
+    },
+    {
+      "date": "2026-07-07",
+      "area": "azov",
+      "count": 10,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-09",
+      "area": "azov",
+      "count": 14,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-10",
+      "area": "azov",
+      "count": 13,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-11",
+      "area": "azov",
+      "count": 28,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-12",
+      "area": "azov",
+      "count": 14,
+      "source": "july",
+      "summary": "event_20260712_wk_strike_on_14_shadow_fleet_vessels_in_the"
+    },
+    {
+      "date": "2026-07-13",
+      "area": "azov",
+      "count": 15,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-14",
+      "area": "azov",
+      "count": 11,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-15",
+      "area": "black",
+      "count": 20,
+      "source": "july15",
+      "summary": "event_20260715_wk_strike_on_20_shadow_fleet_vessels_in_the"
+    },
+    {
+      "date": "2026-07-16",
+      "area": "both",
+      "count": 11,
+      "source": "july",
+      "summary": "event_20260716_wk_strike_on_11_shadow_fleet_vessels_in_the"
+    },
+    {
+      "date": "2026-07-17",
+      "area": "black",
+      "count": 12,
+      "source": "july17",
+      "summary": "event_20260717_wk_strike_on_12_shadow_fleet_vessels_in_the"
+    },
+    {
+      "date": "2026-07-18",
+      "area": "both",
+      "count": 13,
+      "source": "july"
+    },
+    {
+      "date": "2026-07-19",
+      "area": "black",
+      "count": 4,
+      "source": "july",
+      "summary": "event_20260719_wk_russian_shadow_fleet_vessels_in_the_blac"
+    },
+    {
+      "date": "2026-08-07",
+      "area": "both",
+      "count": 3,
+      "source": "aug7",
+      "summary": "event_20260808_wk_three_russian_shadow_fleet_vessels_opera"
+    },
+    {
+      "date": "2026-08-09",
+      "area": "black",
+      "count": 3,
+      "source": "aug9",
+      "summary": "event_20260809_wk_three_russian_shadow_fleet_vessels_in_th"
+    }
+  ],
+  "periodReports": [
+    {
+      "summary": "event_20260714_shadow_fleet_azov_operation_total_001",
+      "start": "2026-07-06",
+      "end": "2026-07-17",
+      "source": "july17",
+      "derivedRows": []
+    },
+    {
+      "summary": "event_20260715_shadow_fleet_black_sea_group_001",
+      "start": "2026-07-06",
+      "end": "2026-07-17",
+      "source": "july17",
+      "derivedRows": [
+        "event_20260715_shadow_fleet_black_sea_item_33_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_34_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_35_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_36_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_37_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_38_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_39_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_40_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_41_unnamed_vessel",
+        "event_20260715_shadow_fleet_black_sea_item_42_unnamed_vessel"
+      ]
+    }
+  ]
+}

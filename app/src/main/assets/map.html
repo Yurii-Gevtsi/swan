@@ -123,12 +123,53 @@
             height: 100%;
             width: 100%;
         }
-        .event-fire-marker {
-            object-fit: contain;
-        }
         .event-fire-marker.selected {
             filter: drop-shadow(0 0 0 rgba(255, 255, 255, 0.95)) drop-shadow(0 3px 7px rgba(2, 6, 23, 0.78));
             transform: scale(1.08);
+        }
+        .event-object-marker {
+            object-fit: contain;
+        }
+        .event-object-marker[src="map_marker_moskva.png"] {
+            object-fit: cover;
+        }
+        /* Brand logos fill their whole square, unlike the pin icons with transparent margins,
+           so at the same box size they looked far bigger than every other marker. */
+        .event-object-marker[src="legend/ozon.webp"],
+        .event-object-marker[src="wildberries_marker_logo_v1.png"] {
+            border-radius: 6px;
+            transform: scale(0.58);
+        }
+        .event-object-marker.selected[src="legend/ozon.webp"],
+        .event-object-marker.selected[src="wildberries_marker_logo_v1.png"] {
+            transform: scale(0.66);
+        }
+        /* The Ozon logo is wide, so inside a square it is already short: shrink it less. */
+        .event-object-marker[src="legend/ozon.webp"] {
+            transform: scale(0.85);
+        }
+        .event-object-marker.selected[src="legend/ozon.webp"] {
+            transform: scale(0.95);
+        }
+        /* The dot marking the place of a ring with nothing in its centre. */
+        .event-ring-anchor {
+            pointer-events: none;
+        }
+        /* Ring icons are small: their counts sit just outside the icon instead of over it. */
+        .event-ring-part .event-fire-count {
+            bottom: -9px;
+            font-size: 9px;
+            min-width: 12px;
+            padding: 1px 3px;
+        }
+        .event-ring-part .event-stack-count {
+            bottom: auto;
+            right: -12px;
+            top: -9px;
+        }
+        .event-ring-anchor svg {
+            display: block;
+            overflow: visible;
         }
         .event-fire-count {
             background: rgba(15, 23, 42, 0.78);
@@ -147,6 +188,46 @@
             transform: translateX(-50%);
             white-space: nowrap;
         }
+        .event-mixed-count {
+            bottom: auto;
+            font-size: 13px;
+            padding: 6px 8px;
+        }
+        /* Several separate markers drawn as one stack: a fan of their own icons, so a
+           stack never looks like a single object's marker. */
+        .event-stack-item {
+            height: 66%;
+            position: absolute;
+            width: 66%;
+        }
+        /* Leaflet sets marker images to width:auto; keep every icon inside its own box, or a
+           wide logo (Ozon) spills far past it. */
+        .leaflet-marker-pane .event-fire-icon img.event-fire-marker {
+            width: 100%;
+        }
+        .leaflet-marker-pane .event-fire-icon img.event-stack-item {
+            width: 66%;
+        }
+        .event-stack-count {
+            bottom: auto;
+            left: auto;
+            right: -2px;
+            top: -2px;
+            transform: none;
+        }
+        .event-water-dot {
+            width: 10px;
+            height: 10px;
+            border: 2px solid #67e8f9;
+            border-radius: 50%;
+            background: #0e7490;
+            box-sizing: border-box;
+        }
+        .event-water-dot-small {
+            width: 6px;
+            height: 6px;
+            border-width: 1px;
+        }
     </style>
 </head>
 <body>
@@ -155,6 +236,32 @@
     <script>
         var HOME_CENTER = [52.0, 55.0];
         var HOME_ZOOM = 3.5; // one step tighter than the full Europe--Russia overview
+        // ---- Marker layout: one standard for every zoom step ----------------------------------
+        // Every marker, ring and stack occupies a round footprint on screen, and footprints never
+        // overlap (MARKER_GAP px between them). The only input that changes with zoom is the icon
+        // size. A place is drawn in the most open form that fits among its neighbours:
+        //   1. open  - markers whose footprints do not touch stand alone at their own location;
+        //   2. ring  - markers that touch form one place: a ring with one icon per type around it
+        //              (untyped markers and types beyond ten in the centre), first with full-size
+        //              icons, then with compact ones; where neither has room, the places in the
+        //              ring's way join it, if the joint ring has room;
+        //   3. stack - one compact fan with a count, where no ring has room (crowded area).
+        // Places that touch merge, most overlapping first, until none do; bigger places claim
+        // room first. The same rules run at every zoom step from scratch.
+        // From EVENT_CLUSTER_DETAIL_ZOOM on, tapping a stack that never opens lists its markers.
+        var EVENT_CLUSTER_DETAIL_ZOOM = 8;
+        // Per zoom step: [below zoom, icon px, crowd limit]. Load of a place = the share of the
+        // circle around it (MARKER_CROWD_RADIUS full rings of ten types) covered by the compact
+        // footprints of other places. Above the crowd limit the area counts as crowded.
+        var MARKER_LAYOUT_BY_ZOOM = [[5, 28, 0.10], [6, 30, 0.15], [8, 34, 0.30], [Infinity, 38, 0.30]];
+        var MARKER_COMPACT_ICON_STEP = 12;  // a crowded ring uses icons this much smaller (min 24)
+        var MARKER_GAP = 6;
+        var MARKER_BADGE = 6;  // room for a count badge just outside an icon
+        // In a crowded area places never join (nor are taken in): a place whose own ring has no
+        // room stays a stack.
+        var MARKER_CROWD_RADIUS = 2;
+        // A joint ring may draw a marker at most this many footprints away from its own location.
+        var MARKER_MAX_SHIFT = 1.5;
         var map = L.map('map', {
             zoomControl: false,
             attributionControl: false,
@@ -569,16 +676,89 @@
         function eventColor(event) {
             if (event.category === "ENERGY_EXPORT_DISRUPTION") return "#ef4444";
             if (event.category === "SHADOW_FLEET_DISRUPTION") return "#f97316";
-            if (event.category === "SHADOW_FLEET_SANCTIONS") return "#f59e0b";
+            if (event.isSanctionsAction) return "#f59e0b";
             if (event.category === "MARITIME_REGIONAL_SECURITY") return "#0ea5e9";
             return "#ef4444";
         }
 
+        var azovDisplayAnchors = {
+            TANKER: [46.22, 36.05],
+            NAVAL: [46.29, 36.95],
+            SHADOW: [46.32, 37.74]
+        };
+        var azovOverviewAnchor = [46.05, 36.61];
+        var vesselMarkerImages = new Set([
+            "map_marker_tanker.png", "map_marker_warship_v2.png", "map_marker_submarine.png",
+            "map_marker_moskva.png", "map_marker_civilian_vessel.png", "loss_ships_flat_v3.png"
+        ]);
         var tankerType = "(?:(?:oil|product|crude(?: oil)?|lng|lpg|gas)\\s+)?tankers?|(?:lng|lpg|gas)\\s+carriers?";
         var tankerInTitle = new RegExp("\\b(?:" + tankerType + ")\\b", "i");
         var leadingTankerTitle = new RegExp("^(?:(?:strike|attack)\\s+on\\s+(?:the\\s+)?)?(?:" + tankerType +
             ")\\b(?!\\s+(?:terminal|port|berth|dock|facility|depot|refinery|pipeline|station)\\b)", "i");
         var trailingTankerTitle = new RegExp("\\b(?:" + tankerType + ")$", "i");
+
+        // Use the rendered coastline so marker placement agrees with the offline map.
+        var landPolygons = BASEMAP.countries.flatMap(function(country) {
+            return country.polygons.map(function(rings) {
+                var bounds = [Infinity, Infinity, -Infinity, -Infinity];
+                rings[0].forEach(function(point) {
+                    bounds[0] = Math.min(bounds[0], point[0]);
+                    bounds[1] = Math.min(bounds[1], point[1]);
+                    bounds[2] = Math.max(bounds[2], point[0]);
+                    bounds[3] = Math.max(bounds[3], point[1]);
+                });
+                return { rings: rings, bounds: bounds };
+            });
+        });
+
+        function pointInRing(lng, lat, ring) {
+            var inside = false;
+            for (var index = 0, previous = ring.length - 1; index < ring.length; previous = index++) {
+                var a = ring[index], b = ring[previous];
+                if ((a[1] > lat) !== (b[1] > lat) &&
+                    lng < (b[0] - a[0]) * (lat - a[1]) / (b[1] - a[1]) + a[0]) {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        function isMapLand(location) {
+            return landPolygons.some(function(polygon) {
+                var bounds = polygon.bounds;
+                return location.lng >= bounds[0] && location.lng <= bounds[2] &&
+                    location.lat >= bounds[1] && location.lat <= bounds[3] &&
+                    pointInRing(location.lng, location.lat, polygon.rings[0]) &&
+                    !polygon.rings.slice(1).some(function(hole) {
+                        return pointInRing(location.lng, location.lat, hole);
+                    });
+            });
+        }
+
+        function vesselIconFits(point, size) {
+            var radius = Math.ceil(size * 0.55);
+            var offsets = [-radius, -radius / 2, 0, radius / 2, radius];
+            return offsets.every(function(x) {
+                return offsets.every(function(y) {
+                    return !isMapLand(map.layerPointToLatLng(L.point(point.x + x, point.y + y)));
+                });
+            });
+        }
+
+        function vesselPlacement(points, preferredSize) {
+            var overviewCap = currentZoomSteps() < 3 ? 32 : preferredSize;
+            var sizes = [Math.min(preferredSize, overviewCap), 36, 26, 20];
+            var waterPoints = points.filter(function(point, index) {
+                return (index === 0 || !point.equals(points[0])) &&
+                    !isMapLand(map.layerPointToLatLng(point));
+            }).slice(0, 12);
+            for (var size of sizes) {
+                if (size > overviewCap) continue;
+                var point = waterPoints.find(function(candidate) { return vesselIconFits(candidate, size); });
+                if (point) return { location: map.layerPointToLatLng(point), size: size };
+            }
+            return { location: map.layerPointToLatLng(waterPoints[0] || points[0]), size: 22, compact: true };
+        }
 
         function markerRadius(event, isSelected) {
             var repeatGrowth = Math.min(8, Math.log(Math.max(1, event.hitCount)) / Math.LN2 * 1.8);
@@ -587,18 +767,14 @@
         }
 
         function markerIconSize(event, radius, isSelected) {
-            if (isWildberriesEvent(event) && currentZoomSteps() < 3) {
-                var wildberriesSize = Math.round(radius * 3.6);
-                return Math.max(24, Math.min(40, wildberriesSize + (isSelected ? 3 : 0)));
+            if (event.azovVesselType) return isSelected ? 72 : 66;
+            if (event.isSbsShadowFleetItem) {
+                return Math.max(14, Math.min(22, Math.round(radius * 3.2) + (isSelected ? 3 : 0)));
             }
-            if (eventMarkerImage(event) !== "fire_marker.png") {
-                var customSize = Math.round(radius * 4.8);
-                return Math.max(36, Math.min(68, customSize + (isSelected ? 4 : 0)));
-            }
-            var minimum = event.isSbsShadowFleetItem ? 14 : 18;
-            var maximum = event.isSbsShadowFleetItem ? 22 : 36;
-            var size = Math.round(radius * (event.isSbsShadowFleetItem ? 3.2 : 3.4));
-            return Math.max(minimum, Math.min(maximum, size + (isSelected ? 3 : 0)));
+            // A marker standing alone has the same size as the icons of rings at this zoom.
+            var size = markerIconFor(map.getZoom());
+            if (eventMarkerImage(event) === "map_marker_moskva.png") size = Math.round(size * 1.6);
+            return size + (isSelected ? 4 : 0);
         }
 
         function isDamagedShipEvent(event) {
@@ -628,6 +804,8 @@
 
         function eventMarkerImage(event) {
             if (event.isSanctionsAction) return "map_marker_sanctions.png";
+            // Curated type and topic groups carry one icon per type, independent of the sample record.
+            if (event.markerIcon) return event.markerIcon;
             if (isWildberriesEvent(event)) return "wildberries_marker_logo_v1.png";
             var titleEn = event.titleEn || "";
             var titleUk = event.titleUk || "";
@@ -640,6 +818,9 @@
                 /(?:кримськ|керченськ)[а-яіїєґ]*\s+(?:міст|мост[а-яіїєґ]*)/iu.test(titleUk)) {
                 return "map_marker_crimean_bridge.png";
             }
+            if (event.azovVesselType === "TANKER") return "map_marker_tanker.png";
+            if (event.azovVesselType === "NAVAL") return "map_marker_warship_v2.png";
+            if (event.azovVesselType === "SHADOW") return "map_marker_civilian_vessel.png";
             if (scope !== "PORT_INFRASTRUCTURE" && isDamagedShipEvent(event)) {
                 if (event.assetId === "asset_ru_navy_moskva" ||
                     /\bcruiser\s+["“]?(?:moskva|moscow)\b|\bmoskva\s+(?:missile\s+)?cruiser\b/i.test(titleEn) ||
@@ -703,90 +884,323 @@
             return "fire_marker.png";
         }
 
-        function nearbyEventSets(events, thresholdPixels) {
-            var sets = [];
+        function markerLayoutFor(zoom) {
+            return MARKER_LAYOUT_BY_ZOOM.find(function(step) { return zoom < step[0]; });
+        }
+
+        function markerIconFor(zoom) {
+            return markerLayoutFor(zoom)[1];
+        }
+
+        function compactIconFor(zoom) {
+            return Math.max(24, markerIconFor(zoom) - MARKER_COMPACT_ICON_STEP);
+        }
+
+        function stackSize(count, icon) {
+            return Math.min(2 * icon, Math.round(icon * 1.5 + Math.log(count + 1) / Math.LN2 * 2.5));
+        }
+
+        // Footprint of a place drawn compactly: one marker, or one stack.
+        function compactRadius(events, icon) {
+            return events.length === 1 ? icon / 2 + 2 : stackSize(events.length, icon) / 2;
+        }
+
+        function ringFootprint(parts, icon) {
+            return ringRadius(parts, icon) + icon / 2 + MARKER_BADGE;
+        }
+
+        function meanPoint(points) {
+            return L.point(
+                points.reduce(function(sum, point) { return sum + point.x; }, 0) / points.length,
+                points.reduce(function(sum, point) { return sum + point.y; }, 0) / points.length
+            );
+        }
+
+        function clears(node, others, radius, center) {
+            return others.every(function(other) {
+                return other === node || other.absorbed ||
+                    center.distanceTo(other.center) >= radius + other.radius + MARKER_GAP;
+            });
+        }
+
+        // Pairs of places whose footprints overlap, most overlapping first.
+        function overlappingPairs(nodes) {
+            if (nodes.length < 2) return [];
+            var cell = 2 * nodes.reduce(function(max, node) { return Math.max(max, node.radius); }, 0) + MARKER_GAP;
+            var grid = {};
+            nodes.forEach(function(node, index) {
+                var key = Math.floor(node.center.x / cell) + ":" + Math.floor(node.center.y / cell);
+                (grid[key] = grid[key] || []).push(index);
+            });
+            var pairs = [];
+            nodes.forEach(function(node, index) {
+                var column = Math.floor(node.center.x / cell), row = Math.floor(node.center.y / cell);
+                for (var dx = -1; dx <= 1; dx++) {
+                    for (var dy = -1; dy <= 1; dy++) {
+                        (grid[(column + dx) + ":" + (row + dy)] || []).forEach(function(otherIndex) {
+                            if (otherIndex <= index) return;
+                            var other = nodes[otherIndex];
+                            var need = node.radius + other.radius + MARKER_GAP;
+                            var distance = node.center.distanceTo(other.center);
+                            if (distance < need) pairs.push({ a: node, b: other, overlap: distance / need, order: pairs.length });
+                        });
+                    }
+                }
+            });
+            return pairs.sort(function(p, q) { return p.overlap - q.overlap || p.order - q.order; });
+        }
+
+        // Places at one zoom: markers at one location start together; places whose compact
+        // footprints overlap merge until none do.
+        function clusterPlaces(events, zoom, icon) {
+            var byLocation = {};
+            var nodes = [];
             events.slice().sort(function(a, b) { return a.id.localeCompare(b.id); }).forEach(function(event) {
-                var point = map.latLngToLayerPoint([event.lat, event.lng]);
-                var target = null;
-                var bestDistance = Infinity;
-                sets.forEach(function(set) {
-                    var distance = point.distanceTo(set.center);
-                    if (distance <= thresholdPixels && distance < bestDistance) {
-                        target = set;
-                        bestDistance = distance;
-                    }
+                var key = event.lat + "," + event.lng;
+                var node = byLocation[key];
+                if (!node) {
+                    node = byLocation[key] = { events: [], points: [], center: map.project([event.lat, event.lng], zoom) };
+                    nodes.push(node);
+                }
+                node.events.push(event);
+                node.points.push(node.center);
+            });
+            nodes.forEach(function(node) { node.radius = compactRadius(node.events, icon); });
+            for (;;) {
+                var pairs = overlappingPairs(nodes);
+                if (!pairs.length) return nodes;
+                var used = new Set();
+                pairs.forEach(function(pair) {
+                    if (used.has(pair.a) || used.has(pair.b)) return;
+                    used.add(pair.a);
+                    used.add(pair.b);
+                    pair.a.events = pair.a.events.concat(pair.b.events);
+                    pair.a.points = pair.a.points.concat(pair.b.points);
+                    pair.a.center = meanPoint(pair.a.points);
+                    pair.a.radius = compactRadius(pair.a.events, icon);
+                    pair.b.merged = true;
                 });
-                if (!target) {
-                    sets.push({ events: [event], points: [point], center: point });
-                    return;
-                }
-                target.events.push(event);
-                target.points.push(point);
-                var count = target.points.length;
-                target.center = L.point(
-                    target.points.reduce(function(sum, item) { return sum + item.x; }, 0) / count,
-                    target.points.reduce(function(sum, item) { return sum + item.y; }, 0) / count
-                );
-            });
-
-            var merged = true;
-            while (merged) {
-                merged = false;
-                for (var left = 0; left < sets.length && !merged; left++) {
-                    for (var right = left + 1; right < sets.length; right++) {
-                        if (sets[left].center.distanceTo(sets[right].center) > thresholdPixels) continue;
-                        sets[left].events = sets[left].events.concat(sets[right].events);
-                        sets[left].points = sets[left].points.concat(sets[right].points);
-                        var mergedCount = sets[left].points.length;
-                        sets[left].center = L.point(
-                            sets[left].points.reduce(function(sum, item) { return sum + item.x; }, 0) / mergedCount,
-                            sets[left].points.reduce(function(sum, item) { return sum + item.y; }, 0) / mergedCount
-                        );
-                        sets.splice(right, 1);
-                        merged = true;
-                        break;
-                    }
-                }
+                nodes = nodes.filter(function(node) { return !node.merged; });
             }
-            return sets;
         }
 
-        function spiderfyDisplayPoints(events) {
-            var points = {};
-            nearbyEventSets(events, 20).forEach(function(set) {
-                if (set.events.length === 1) {
-                    set.events.forEach(function(event) { points[event.id] = [event.lat, event.lng]; });
-                    return;
-                }
-
-                var eventIndex = 0;
-                var ring = 0;
-                while (eventIndex < set.events.length) {
-                    var radius = 38 + ring * 38;
-                    var capacity = Math.max(6, Math.floor(2 * Math.PI * radius / 36));
-                    var ringCount = Math.min(capacity, set.events.length - eventIndex);
-                    for (var offset = 0; offset < ringCount; offset++) {
-                        var angle = -Math.PI / 2 + offset * 2 * Math.PI / ringCount + ring * 0.31;
-                        var displayPoint = L.point(
-                            set.center.x + Math.cos(angle) * radius,
-                            set.center.y + Math.sin(angle) * radius
-                        );
-                        var displayLatLng = map.layerPointToLatLng(displayPoint);
-                        points[set.events[eventIndex].id] = [displayLatLng.lat, displayLatLng.lng];
-                        eventIndex++;
-                    }
-                    ring++;
-                }
+        // The whole layout at one zoom: every place with its form ("single", "ring" or "stack"),
+        // centre (world pixels at that zoom) and footprint radius.
+        function layoutMarkers(events, zoom) {
+            var icon = markerIconFor(zoom);
+            var nodes = clusterPlaces(events, zoom, icon).map(function(place) {
+                return Object.assign(place, { level: place.events.length === 1 ? "single" : "stack" });
             });
-            return points;
+            // Bigger places claim room first. A place takes the first form that fits: a ring with
+            // full-size icons, a ring with compact icons, the same two rings joined with the
+            // neighbours in their way (places not yet drawn as rings), or else a stack.
+            var attempts = [[icon, false], [compactIconFor(zoom), false], [icon, true], [compactIconFor(zoom), true]];
+            var fullRing = { ring: new Array(EVENT_RING_MAX_TYPES), center: [] };
+            var crowdRadius = MARKER_CROWD_RADIUS * ringFootprint(fullRing, icon);
+            nodes.forEach(function(node) {
+                node.crowded = nodes.reduce(function(load, other) {
+                    return other === node || node.center.distanceTo(other.center) >= crowdRadius ? load :
+                        load + Math.pow(other.radius / crowdRadius, 2);
+                }, 0) > markerLayoutFor(zoom)[2];
+            });
+            nodes.slice().sort(function(a, b) {
+                return b.events.length - a.events.length || a.events[0].id.localeCompare(b.events[0].id);
+            }).forEach(function(node) {
+                if (node.level !== "stack" || node.absorbed || isVesselStack(node) || !stackParts(node).ring.length) return;
+                attempts.some(function(attempt) {
+                    if (attempt[1] && node.crowded) return false;
+                    var size = attempt[0];
+                    var parts = stackParts(node);
+                    var radius = ringFootprint(parts, size);
+                    if (!attempt[1]) {
+                        if (!clears(node, nodes, radius, node.center)) return false;
+                        Object.assign(node, { level: "ring", parts: parts, iconSize: size, radius: radius });
+                        return true;
+                    }
+                    var blockers = nodes.filter(function(other) {
+                        return other !== node && !other.absorbed &&
+                            node.center.distanceTo(other.center) < radius + other.radius + MARKER_GAP;
+                    });
+                    if (blockers.some(function(other) {
+                        return other.crowded || (other.level === "stack" && isVesselStack(other));
+                    })) return false;
+                    var joined = { events: node.events, points: node.points };
+                    blockers.forEach(function(other) {
+                        joined.events = joined.events.concat(other.events);
+                        joined.points = joined.points.concat(other.points);
+                    });
+                    var joinedParts = stackParts(joined);
+                    var joinedCenter = meanPoint(joined.points);
+                    var joinedRadius = ringFootprint(joinedParts, size);
+                    if (joined.points.some(function(point) {
+                        return point.distanceTo(joinedCenter) > MARKER_MAX_SHIFT * joinedRadius;
+                    })) return false;
+                    var rest = nodes.filter(function(other) { return blockers.indexOf(other) < 0; });
+                    if (!clears(node, rest, joinedRadius, joinedCenter)) return false;
+                    blockers.forEach(function(other) { other.absorbed = true; });
+                    Object.assign(node, { events: joined.events, points: joined.points, center: joinedCenter,
+                        level: "ring", parts: joinedParts, iconSize: size, radius: joinedRadius });
+                    return true;
+                });
+            });
+            return nodes.filter(function(node) { return !node.absorbed; });
         }
 
-        function drawGroupMarker(event, displayPoint) {
+        function visibleMapEvents() {
+            return currentMapEvents.filter(function(event) { return !event.azovVesselType; });
+        }
+
+        // A stack opens (into a ring or separate markers) at the first zoom where none of its
+        // markers is still in a stack.
+        function stackOpensAt(cluster, zoom) {
+            var ids = new Set(cluster.events.map(function(event) { return event.id; }));
+            return layoutMarkers(visibleMapEvents(), zoom).every(function(node) {
+                return node.level !== "stack" || !node.events.some(function(event) { return ids.has(event.id); });
+            });
+        }
+
+        function separatingZoom(cluster) {
+            for (var zoom = map.getZoom() + map.options.zoomDelta; zoom <= map.getMaxZoom(); zoom += map.options.zoomDelta) {
+                if (stackOpensAt(cluster, zoom)) return zoom;
+            }
+            return null;
+        }
+
+        function stackIconHtml(cluster) {
+            var images = [];
+            cluster.events.forEach(function(event) {
+                var image = eventMarkerImage(event);
+                if (images.indexOf(image) < 0) images.push(image);
+            });
+            if (images.length === 1) images.push(images[0]);
+            var offsets = images.length === 2 ? [[0, 34], [34, 0]] : [[17, 0], [0, 34], [34, 34]];
+            return offsets.map(function(offset, index) {
+                return '<img class="event-fire-marker event-object-marker event-stack-item" src="' + images[index] +
+                    '" style="left:' + offset[0] + '%;top:' + offset[1] + '%" alt="">';
+            }).join("");
+        }
+
+        var EVENT_RING_MAX_TYPES = 10;
+
+        // A stack split by marker type: typed markers go to a ring around the place, one icon per
+        // type (most frequent first, at most ten); untyped markers and any further types stay in
+        // the centre under the general marker.
+        function stackParts(cluster) {
+            var byImage = {};
+            var order = [];
+            cluster.events.forEach(function(event) {
+                var image = eventMarkerImage(event);
+                if (!byImage[image]) { byImage[image] = []; order.push(image); }
+                byImage[image].push(event);
+            });
+            var typed = order.filter(function(image) { return image !== "fire_marker.png"; })
+                .sort(function(a, b) { return byImage[b].length - byImage[a].length || order.indexOf(a) - order.indexOf(b); });
+            var ring = typed.slice(0, EVENT_RING_MAX_TYPES).map(function(image) {
+                return { image: image, events: byImage[image] };
+            });
+            var center = (byImage["fire_marker.png"] || []).concat(
+                typed.slice(EVENT_RING_MAX_TYPES).reduce(function(all, image) { return all.concat(byImage[image]); }, []));
+            return { ring: ring, center: center };
+        }
+
+        function ringRadius(parts, iconSize) {
+            var count = parts.ring.length;
+            if (count === 0 || (count === 1 && !parts.center.length)) return 0;
+            return Math.max(iconSize * 0.95, (iconSize + 6) * count / (2 * Math.PI));
+        }
+
+        function isVesselStack(cluster) {
+            var image = clusterMarkerImage(cluster);
+            return vesselMarkerImages.has(image) || image === "loss_ships_flat_v3.png";
+        }
+
+        // One marker opens its details; several open a list of exactly those markers.
+        function openMarkers(events) {
+            if (events.length === 1) {
+                selectEvent(events[0].id, eventMarkerImage(events[0]));
+            } else if (window.AndroidBridge && window.AndroidBridge.onEventClusterClick) {
+                window.AndroidBridge.onEventClusterClick(JSON.stringify(events.map(function(event) {
+                    return [event.id, eventMarkerImage(event)];
+                })));
+            }
+        }
+
+        function partIconHtml(image, events) {
+            var badge = events.length > 1
+                ? '<span class="event-fire-count event-stack-count">' + events.length + '</span>'
+                : events[0].hitCount > 1 ? '<span class="event-fire-count">' + events[0].hitCount + '</span>' : '';
+            return '<div class="event-fire-icon event-ring-part"><img class="event-fire-marker event-object-marker" src="' + image + '" alt="">' + badge + '</div>';
+        }
+
+        function drawTypeRing(node, index) {
+            var parts = node.parts;
+            var iconSize = node.iconSize;
+            var center = map.unproject(node.center, map.getZoom());
+            var centerPoint = map.latLngToLayerPoint(center);
+            var radius = ringRadius(parts, iconSize);
+            var layers = [];
+            var drawn = [];
+            var slots = parts.ring.map(function(part, slot) {
+                var angle = -Math.PI / 2 + 2 * Math.PI * slot / parts.ring.length;
+                return { part: part, offset: L.point(Math.cos(angle) * radius, Math.sin(angle) * radius) };
+            });
+            // With nothing in the centre, a small dot marks the place the ring belongs to.
+            if (radius > 0 && !parts.center.length) {
+                layers.push(L.marker(center, {
+                    interactive: false,
+                    keyboard: false,
+                    icon: L.divIcon({
+                        className: "event-ring-anchor",
+                        html: '<svg width="10" height="10"><circle cx="5" cy="5" r="3.5" fill="#94a3b8" stroke="#0f172a" stroke-width="1.5"/></svg>',
+                        iconSize: [10, 10],
+                        iconAnchor: [5, 5]
+                    })
+                }).addTo(map));
+            }
+            function place(image, events, location, label) {
+                var marker = L.marker(location, {
+                    keyboard: false,
+                    icon: L.divIcon({
+                        className: "event-cluster-wrapper",
+                        html: partIconHtml(image, events),
+                        iconSize: [iconSize, iconSize],
+                        iconAnchor: [iconSize / 2, iconSize / 2]
+                    })
+                }).addTo(map);
+                marker.bindTooltip(label, { permanent: false });
+                marker.on("click", function() {
+                    suppressMapClick = true;
+                    openMarkers(events);
+                });
+                layers.push(marker);
+                drawn.push({ image: image, events: events, marker: marker });
+            }
+            function label(events) {
+                if (events.length === 1) return currentIsUk ? events[0].titleUk : events[0].titleEn;
+                return (currentIsUk ? "Маркерів · " : "Markers · ") + events.length;
+            }
+            slots.forEach(function(slot) {
+                place(slot.part.image, slot.part.events, map.layerPointToLatLng(centerPoint.add(slot.offset)), label(slot.part.events));
+            });
+            if (parts.center.length) place("fire_marker.png", parts.center, center, label(parts.center));
+            eventMarkers["cluster_" + index] = { layers: layers, parts: drawn };
+        }
+
+        function drawGroupMarker(event, displayPoint, azovSize) {
             var isSelected = event.id === currentSelectedEventGroupId;
             var markerImage = eventMarkerImage(event);
             var color = eventColor(event);
             var radius = markerRadius(event, isSelected);
             var iconSize = markerIconSize(event, radius, isSelected);
+            var compact = false;
+            if (azovSize) {
+                iconSize = azovSize;
+            } else if (vesselMarkerImages.has(markerImage)) {
+                var placement = vesselPlacement([map.latLngToLayerPoint(displayPoint)], iconSize);
+                displayPoint = placement.location;
+                iconSize = placement.size;
+                compact = placement.compact;
+            }
             var hitTarget = L.circleMarker(displayPoint, {
                 radius: Math.max(15, iconSize / 2 + 6),
                 stroke: false,
@@ -799,8 +1213,10 @@
                 keyboard: false,
                 icon: L.divIcon({
                     className: "event-fire-wrapper",
-                    html: '<div class="event-fire-icon"><img class="event-fire-marker' + (isSelected ? ' selected' : '') + '" src="' + markerImage + '" alt="">' +
-                        (event.hitCount > 1 ? '<span class="event-fire-count">' + event.hitCount + '</span>' : '') +
+                    html: '<div class="event-fire-icon">' +
+                        (compact ? '<span class="event-water-dot"></span>' :
+                            '<img class="event-fire-marker event-object-marker' + (isSelected ? ' selected' : '') + '" src="' + markerImage + '" alt="">') +
+                        (!compact && (event.azovVesselType || event.hitCount > 1) ? '<span class="event-fire-count">' + event.hitCount + '</span>' : '') +
                         '</div>',
                     iconSize: [iconSize, iconSize],
                     iconAnchor: [iconSize / 2, iconSize / 2]
@@ -817,55 +1233,119 @@
         }
 
         function drawClusterMarker(cluster, index) {
-            var totalHits = cluster.events.reduce(function(sum, event) { return sum + event.hitCount; }, 0);
+            var markerCount = cluster.events.length;
             var markerImage = clusterMarkerImage(cluster);
-            var isCustomMarkerCluster = markerImage !== "fire_marker.png";
-            var isLowZoomWildberriesCluster = markerImage === "wildberries_marker_logo_v1.png" && currentZoomSteps() < 3;
-            var size = isLowZoomWildberriesCluster
-                ? Math.min(56, 36 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 2.5))
-                : isCustomMarkerCluster
-                    ? Math.min(78, 52 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 3))
-                    : Math.min(54, 32 + Math.round(Math.log(totalHits + 1) / Math.LN2 * 2.2));
-            var center = map.layerPointToLatLng(cluster.center);
+            var isMixedSanctionsCluster = markerImage !== "map_marker_sanctions.png" &&
+                cluster.events.some(function(event) { return event.isSanctionsAction; });
+            var isStack = !vesselMarkerImages.has(markerImage) && markerImage !== "loss_ships_flat_v3.png" && !isMixedSanctionsCluster;
+            var size = stackSize(markerCount, markerIconFor(map.getZoom()));
+            var center = map.unproject(cluster.center, map.getZoom());
+            var compactVessel = false;
+            if (vesselMarkerImages.has(markerImage)) {
+                var nearby = cluster.points.slice().sort(function(a, b) {
+                    return a.distanceTo(cluster.center) - b.distanceTo(cluster.center);
+                }).map(function(point) {
+                    return map.latLngToLayerPoint(map.unproject(point, map.getZoom()));
+                });
+                var placement = vesselPlacement([map.latLngToLayerPoint(center)].concat(nearby), size);
+                center = placement.location;
+                size = placement.size;
+                compactVessel = placement.compact;
+            }
             var marker = L.marker(center, {
                 keyboard: false,
                 icon: L.divIcon({
                     className: "event-cluster-wrapper",
-                    html: '<div class="event-fire-icon"><img class="event-fire-marker" src="' + markerImage + '" alt=""><span class="event-fire-count">' + totalHits + '</span></div>',
+                    html: '<div class="event-fire-icon">' +
+                        (compactVessel ? '<span class="event-water-dot"></span>' :
+                            (isStack ? stackIconHtml(cluster) :
+                                isMixedSanctionsCluster ? '' : '<img class="event-fire-marker event-object-marker" src="' + markerImage + '" alt="">') +
+                            '<span class="event-fire-count' + (isMixedSanctionsCluster ? ' event-mixed-count' : isStack ? ' event-stack-count' : '') + '">' + markerCount + '</span>') +
+                        '</div>',
                     iconSize: [size, size],
                     iconAnchor: [size / 2, size / 2]
                 })
             }).addTo(map);
             var tooltip = currentIsUk
-                ? totalHits + " уражень · " + cluster.events.length + " об'єктів"
-                : totalHits + " strikes · " + cluster.events.length + " objects";
+                ? "Маркерів · " + markerCount
+                : "Markers · " + markerCount;
             marker.bindTooltip(tooltip, { permanent: false });
             marker.on("click", function() {
                 suppressMapClick = true;
+                var openZoom = map.getZoom() >= EVENT_CLUSTER_DETAIL_ZOOM ? separatingZoom(cluster) : null;
+                if (openZoom !== null) {
+                    map.setView(center, openZoom);
+                    return;
+                }
+                if (map.getZoom() >= EVENT_CLUSTER_DETAIL_ZOOM && window.AndroidBridge && window.AndroidBridge.onEventClusterClick) {
+                    window.AndroidBridge.onEventClusterClick(JSON.stringify(cluster.events.map(function(event) {
+                        return [event.id, eventMarkerImage(event)];
+                    })));
+                    return;
+                }
                 map.setView(center, Math.min(map.getMaxZoom(), map.getZoom() + 1.5));
             });
             eventMarkers["cluster_" + index] = { layers: [marker] };
         }
 
-        function drawEventMarkers() {
-            clearEventMarkers();
-            var visibleEvents = currentMapEvents.filter(function(event) { return !event.isMapAggregateOnly; });
-            if (currentZoomSteps() < 9) {
-                nearbyEventSets(visibleEvents, 58).forEach(function(cluster, index) {
-                    if (cluster.events.length === 1) {
-                        var event = cluster.events[0];
-                        drawGroupMarker(event, [event.lat, event.lng]);
-                    } else {
-                        drawClusterMarker(cluster, index);
-                    }
+        function drawAzovVesselMarkers(events) {
+            if (!events.length) return;
+            var entries = events.map(function(event) {
+                var location = azovDisplayAnchors[event.azovVesselType];
+                return { event: event, location: location, point: map.latLngToLayerPoint(location) };
+            });
+            var size = currentZoomSteps() < 6 ? null : [66, 48, 34].find(function(candidateSize) {
+                return entries.every(function(entry, index) {
+                    return vesselIconFits(entry.point, candidateSize) &&
+                        entries.slice(0, index).every(function(other) {
+                            return entry.point.distanceTo(other.point) >= candidateSize + 12;
+                        });
                 });
+            });
+            if (size) {
+                entries.forEach(function(entry) { drawGroupMarker(entry.event, entry.location, size); });
                 return;
             }
 
-            var displayPoints = spiderfyDisplayPoints(visibleEvents);
-            visibleEvents.forEach(function(event) {
-                drawGroupMarker(event, displayPoints[event.id] || [event.lat, event.lng]);
+            var center = azovOverviewAnchor;
+            var total = events.reduce(function(sum, event) { return sum + event.hitCount; }, 0);
+            var label = currentIsUk ? "Азовське море · записів " : "Sea of Azov · records ";
+            var point = map.latLngToLayerPoint(center);
+            var showCount = vesselIconFits(point, 34);
+            var smallDot = !showCount && !vesselIconFits(point, 10);
+            var marker = L.marker(center, {
+                zIndexOffset: 500,
+                icon: L.divIcon({
+                    className: "event-cluster-wrapper",
+                    html: '<div class="event-fire-icon">' +
+                        (showCount ? '<span class="event-fire-count event-mixed-count">' + total + '</span>' :
+                            '<span class="event-water-dot' + (smallDot ? ' event-water-dot-small' : '') + '"></span>') + '</div>',
+                    iconSize: [32, 32],
+                    iconAnchor: [16, 16]
+                })
+            }).addTo(map);
+            marker.bindTooltip(label + total);
+            if (marker.getElement()) marker.getElement().setAttribute("aria-label", label + total);
+            marker.on("click", function() {
+                suppressMapClick = true;
+                map.setView(center, Math.min(map.getMaxZoom(), Math.max(8, map.getZoom() + 1)));
             });
+            eventMarkers.azov_overview = { layers: [marker] };
+        }
+
+        function drawEventMarkers() {
+            clearEventMarkers();
+            var azovVessels = currentMapEvents.filter(function(event) { return !!event.azovVesselType; });
+            layoutMarkers(visibleMapEvents(), map.getZoom()).forEach(function(node, index) {
+                if (node.level === "single") {
+                    drawGroupMarker(node.events[0], [node.events[0].lat, node.events[0].lng]);
+                } else if (node.level === "ring") {
+                    drawTypeRing(node, index);
+                } else {
+                    drawClusterMarker(node, index);
+                }
+            });
+            drawAzovVesselMarkers(azovVessels);
         }
 
         function renderMapData(evs, regionsJson, maritimeJson, selectedEventId, selectedRegionId, selectedMaritimeId, isUk, showAttackTotals, attackTotalsJson, regionalLayer, fuelRestrictionsJson, budgetStressJson) {

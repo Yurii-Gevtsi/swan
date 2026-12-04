@@ -23,6 +23,9 @@ SOURCES = {
 
 ADDITIONAL_OPERATION_SOURCES = {
     "operation_molochka": [
+        "https://t.me/usf_army/2477",
+        "https://armyinform.com.ua/2026/09/22/za-11-tyzhniv-sbs-urazyly-300-suden-rosijskogo-%C2%ABtinovogo-flotu%C2%BB/",
+        "https://interfax.com.ua/news/general/1185761.html",
         "https://sbs-group.army/subdivision/usf_grouping/?period=monthly_7",
         "https://24tv.ua/sbs-prodovzhuyut-nishhiti-flot-voroga-yakiy-ulov-za-ostannyu_n3107252",
     ],
@@ -44,6 +47,14 @@ ADDITIONAL_OPERATION_SOURCES = {
         "https://zaxid.net/droni_gur_atakuvali_rosiysku_rls_konteyneru_mordoviyi_n1583828",
     ],
 }
+
+
+SPIDERWEB_SOURCES = [
+    "https://t.me/SBUkr/14950",
+    "https://www.radiosvoboda.org/a/pavutyna-sbu-operatsia-litaky-suputnykovi-znimky/33432734.html",
+]
+SPIDERWEB_RESULT_UK = "СБУ повідомила про 41 уражений літак. Радіо Свобода 3 червня 2025 року незалежно підтвердило знищення щонайменше 12 літаків, зокрема 11 стратегічних бомбардувальників."
+SPIDERWEB_RESULT_EN = "The SBU reported 41 aircraft hit. On 3 June 2025, Radio Free Europe/Radio Liberty independently verified at least 12 aircraft destroyed, including 11 strategic bombers."
 
 
 def metric(label_uk: str, label_en: str, value_uk: str, value_en: str | None = None) -> dict:
@@ -105,6 +116,7 @@ def event(
     summary_uk: str,
     summary_en: str,
     source_key: str,
+    additional_source_ids: tuple[str, ...] = (),
     region_id: str | None = None,
     maritime_area_id: str | None = None,
     tags: str = "",
@@ -142,7 +154,7 @@ def event(
         "summaryEn": summary_en,
         "summaryUk": summary_uk,
         "impactTags": tags,
-        "sources": source_id,
+        "sources": ",".join((source_id, *additional_source_ids)),
         "safetyNotes": "Approximate regional anchor for map display; this is not an exact operational coordinate.",
         "createdAt": "2026-07-18T00:00:00Z",
         "updatedAt": "2026-07-18T00:00:00Z",
@@ -171,6 +183,7 @@ def build_events() -> tuple[list[dict], list[dict]]:
             summary_uk="Російський ракетний крейсер «Москва» був уражений українськими протикорабельними ракетами «Нептун» 13 квітня 2022 року та затонув 14 квітня під час буксирування.",
             summary_en='The Russian missile cruiser "Moskva" was hit by Ukrainian Neptune anti-ship missiles on 13 April 2022 and sank on 14 April while under tow.',
             source_key="moskva_cruiser_2022",
+            additional_source_ids=("source_mod_ua_black_azov_fleet_losses_2026_04_17",),
             tags="Moskva, missile cruiser, warship, sunk, Black Sea",
             precision="MARITIME_REGIONAL",
             actor="UKRAINIAN_NAVY",
@@ -377,8 +390,8 @@ def build_events() -> tuple[list[dict], list[dict]]:
                 lng=lng,
                 radius_km=90,
                 region_id=region_id,
-                summary_uk=f"У межах операції «Павутина» аеродром {name_uk} був серед цілей. {detail_uk} Стаття окремо наводить заяву СБУ про 41 уражений літак загалом.",
-                summary_en=f"As part of Operation Spiderweb, the {name_en} airfield was among the targets. {detail_en} The article separately records the SSU claim of 41 aircraft hit overall.",
+                summary_uk=f"Архівний запис про операцію «Павутина». Первісна оцінка у вторинному джерелі: {detail_uk} Загальні перевірені показники та їхні джерела наведено у картці операції.",
+                summary_en=f"Operation Spiderweb archive entry. The earlier secondary-source assessment reads: {detail_en} See the operation card for sourced overall totals.",
                 source_key="operation_spiderweb_2025",
                 tags="Operation Spiderweb, airfield, aircraft",
                 actor="SECURITY_SERVICE_OF_UKRAINE",
@@ -387,8 +400,8 @@ def build_events() -> tuple[list[dict], list[dict]]:
     events.extend(spider_events)
     spider_summary = event(
         id="event_20250601_operation_spiderweb_summary",
-        title_uk="Операція «Павутина»: 5 аеродромів та авіаційні втрати",
-        title_en="Operation Spiderweb: 5 airfields and aircraft losses",
+        title_uk="Операція «Павутина» · підсумок",
+        title_en="Operation Spiderweb · overview",
         date="2025-06-01",
         category="MILITARY_ASSET_DISRUPTION",
         scope="MILITARY_ASSET",
@@ -399,10 +412,11 @@ def build_events() -> tuple[list[dict], list[dict]]:
         lng=70.0,
         radius_km=700,
         precision="REGION_LEVEL",
-        summary_uk="Операція охопила 5 аеродромів: «Біла», «Дягілєво», «Іваново-Північний», «Оленья» та «Українка». Підтверджено 15–20 стратегічних бомбардувальників, 1 Ан-12 і 2 А-50; окремо заявлено 41 уражений літак.",
-        summary_en="The operation covered 5 airfields: Belaya, Dyagilevo, Ivanovo-Severny, Olenya and Ukrainka. Confirmed losses include 15-20 strategic bombers, 1 An-12 and 2 A-50 aircraft; a total of 41 aircraft hit was claimed separately.",
+        summary_uk=SPIDERWEB_RESULT_UK,
+        summary_en=SPIDERWEB_RESULT_EN,
         source_key="operation_spiderweb_2025",
-        tags="Operation Spiderweb, 5 airfields, 15-20 bombers, 41 claimed aircraft",
+        additional_source_ids=("source_spiderweb_sbu_total", "source_spiderweb_rferl_minimum"),
+        tags="Operation Spiderweb, operation summary",
         actor="SECURITY_SERVICE_OF_UKRAINE",
     )
     events.append(spider_summary)
@@ -412,9 +426,10 @@ def build_events() -> tuple[list[dict], list[dict]]:
             "titleUk": "Операція «Павутина»",
             "titleEn": "Operation Spiderweb",
             "date": "2025-06-01",
-            "airfieldCount": 5,
-            "confirmedStrategicBombers": {"min": 15, "max": 20},
-            "confirmedAircraft": {"strategicBombers": "15–20", "transport": 1, "a50": 2},
+            "archiveEntries": len(spider_events),
+            "independentlyVerifiedDestroyedMinimum": 12,
+            "verificationDate": "2025-06-03",
+            "verificationSourceUrls": SPIDERWEB_SOURCES,
             "claimedAircraftCount": 41,
             "airfields": [
                 {
@@ -423,7 +438,7 @@ def build_events() -> tuple[list[dict], list[dict]]:
                     "regionUk": item[3],
                     "regionEn": item[4],
                     "eventId": event_entry["id"],
-                    "detailUk": item[8],
+                    "detailUk": "Первісна оцінка у вторинному джерелі: " + item[8],
                 }
                 for item, event_entry in zip(airfields, spider_events)
             ],
@@ -441,25 +456,19 @@ def build_operations() -> list[dict]:
             id="operation_molochka",
             title_uk="Операція «МоЛоЧКа»",
             title_en="Operation MoLoCHKa",
-            date_uk="6-17 липня 2026 року",
-            date_en="6-17 July 2026",
-            target_uk="Судна тіньового флоту РФ в Азовському та Чорному морях.",
-            target_en="Russian shadow fleet vessels in the Sea of Azov and the Black Sea.",
-            impact_uk="Уражено 159 суден: 117 в Азовському морі та 42 у Чорному морі. Лише 17 липня було додано ще 12 чорноморських суден.",
-            impact_en="A total of 159 vessels were hit: 117 in the Sea of Azov and 42 in the Black Sea. Twelve more Black Sea vessels were added on 17 July alone.",
+            date_uk="Від 6 липня 2026 року · зведення на 22 вересня 2026 року",
+            date_en="From 6 July 2026 · report as of 22 September 2026",
+            target_uk="Судна тіньового флоту РФ в Азовському й Чорному морях.",
+            target_en="Russian shadow fleet vessels in the Azov and Black seas.",
+            impact_uk="За повідомленням СБС, за одинадцять тижнів уражено 300 плавзасобів. На дату зведення операція тривала.",
+            impact_en="The Unmanned Systems Forces reported 300 vessels hit in eleven weeks. The operation was ongoing at the time of the report.",
             metrics=[
-                metric("Уражено суден", "Vessels hit", "159"),
-                metric("Азовська фаза", "Sea of Azov phase", "117"),
-                metric("Чорноморська фаза", "Black Sea phase", "42"),
+                metric("Усього за зведенням СБС", "Total reported by the USF", "300"),
+                metric("З них в Азовському морі", "Of which in the Sea of Azov", "134"),
+                metric("З них у Чорному морі", "Of which in the Black Sea", "166"),
             ],
-            details_uk=[
-                "Операція розвивалася двома фазами: спершу Азовське море, далі Чорне море.",
-                "17 липня повідомлялося про 12 нових уражених суден: 9 суховантажів, танкер, танкер-газовоз і буксир.",
-            ],
-            details_en=[
-                "The operation unfolded in two phases: first the Sea of Azov, then the Black Sea.",
-                "On 17 July, 12 additional vessels were reported hit: 9 dry cargo ships, 1 tanker, 1 gas carrier tanker, and 1 tug.",
-            ],
+            details_uk=["Попереднє зведення на 17 липня охоплювало 159 суден. За саму добу 17 липня повідомлено про 12."],
+            details_en=["The earlier report through 17 July covered 159 vessels. The reported total for 17 July alone was 12."],
             source_urls=ADDITIONAL_OPERATION_SOURCES["operation_molochka"],
         ),
         operation(
@@ -468,32 +477,15 @@ def build_operations() -> list[dict]:
             title_en="Operation Spiderweb",
             date_uk="1 червня 2025 року",
             date_en="1 June 2025",
-            target_uk="П'ять російських аеродромів стратегічної авіації: «Біла», «Дягілєво», «Іваново-Північний», «Оленья» та «Українка».",
-            target_en="Five Russian strategic aviation airfields: Belaya, Dyagilevo, Ivanovo-Severny, Olenya, and Ukrainka.",
-            impact_uk="Підтверджено 15-20 стратегічних бомбардувальників, 1 Ан-12 та 2 літаки А-50. Окремо СБУ заявляла про 41 уражений літак загалом.",
-            impact_en="Confirmed losses include 15-20 strategic bombers, 1 An-12, and 2 A-50 aircraft. The SSU separately claimed 41 aircraft hit in total.",
+            target_uk="Російська військова авіація.",
+            target_en="Russian military aviation.",
+            impact_uk=SPIDERWEB_RESULT_UK,
+            impact_en=SPIDERWEB_RESULT_EN,
             metrics=[
-                metric("Уражені аеродроми", "Targeted airfields", "5"),
-                metric("Підтверджені стратегічні бомбардувальники", "Confirmed strategic bombers", "15-20"),
-                metric("Ан-12", "An-12 transport aircraft", "1"),
-                metric("А-50", "A-50 AEW&C aircraft", "2"),
-                metric("Заявлено уражених літаків", "Claimed aircraft hit", "41"),
+                metric("Уражено за повідомленням СБУ", "Aircraft hit according to the SBU", "41"),
+                metric("Знищення підтвердило Радіо Свобода, мінімум", "Destruction verified by RFE/RL, minimum", "12"),
             ],
-            details_uk=[
-                "Біла: 4 Ту-95МС, 6-7 Ту-22М3.",
-                "Оленья: 4 Ту-95МС, 1-2 Ту-22М3, 1 Ан-12.",
-                "Іваново-Північний: 2 А-50.",
-                "Дягілєво: 0-3 Ту-22М3.",
-                "Українка: аеродром був серед цілей, але окремий розподіл не наведено.",
-            ],
-            details_en=[
-                "Belaya: 4 Tu-95MS, 6-7 Tu-22M3.",
-                "Olenya: 4 Tu-95MS, 1-2 Tu-22M3, 1 An-12.",
-                "Ivanovo-Severny: 2 A-50.",
-                "Dyagilevo: 0-3 Tu-22M3.",
-                "Ukrainka: the airfield was among the targets, but no separate allocation was published.",
-            ],
-            source_urls=[SOURCES["operation_spiderweb_2025"]],
+            source_urls=SPIDERWEB_SOURCES,
         ),
         operation(
             id="novorossiysk_submarine_2025",
@@ -553,8 +545,9 @@ def build_operations() -> list[dict]:
             target_en="The Crimean Bridge across the Kerch Strait.",
             impact_uk="Зафіксовано три окремі ураження: два з пошкодженням дорожніх прольотів та одне з важким підривом опор на рівні морського дна.",
             impact_en="Three separate strikes were recorded: two that damaged road spans and one that severely damaged the supports at seabed level.",
-            metrics=[metric("Кількість уражень", "Strike count", "3")],
+            metrics=[metric("Епізодів у добірці до 3 червня 2025", "Episodes in this register through 3 June 2025", "3")],
             source_urls=[
+                "https://www.pravda.com.ua/news/2025/06/03/7515392/",
                 SOURCES["crimean_bridge_2022"],
                 SOURCES["crimean_bridge_2023"],
                 SOURCES["crimean_bridge_2025"],
@@ -575,7 +568,7 @@ def build_operations() -> list[dict]:
                 metric("Знищено", "Destroyed", "1"),
                 metric("Важко пошкоджено", "Heavily damaged", "1"),
             ],
-            source_urls=[SOURCES["a50_azov_2024"]],
+            source_urls=["https://ivms.mil.gov.ua/wp-content/uploads/2024/11/dovidka-15.01-21.01.2024.pdf", SOURCES["a50_azov_2024"]],
         ),
         operation(
             id="russian_bridges_june_2025",
@@ -588,7 +581,7 @@ def build_operations() -> list[dict]:
             impact_uk="Обидва епізоди призвели до руйнування мостів і порушення руху поїздів, включно з аваріями рухомого складу.",
             impact_en="Both episodes led to bridge destruction and railway disruption, including derailments and service interruptions.",
             metrics=[metric("Зруйновано мостів", "Destroyed bridges", "2")],
-            source_urls=[SOURCES["russian_bridges_2025"]],
+            source_urls=["https://digitallibrary.un.org/record/4083742/files/A_79_922--S_2025_352-EN.pdf", SOURCES["russian_bridges_2025"]],
         ),
     ]
 
@@ -619,6 +612,28 @@ def build_payload() -> tuple[list[dict], dict]:
     return events, payload
 
 
+def sync_operation_sources(final_dir: Path, assets_dir: Path) -> None:
+    name = "wikipedia_citation_sources.json"
+    path = final_dir / name
+    catalog = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {"schemaVersion": 1, "sources": []}
+    records = {entry["sourceId"]: entry for entry in catalog["sources"]}
+    evidence = [
+        ("source_spiderweb_sbu_total", "Служба безпеки України", "Ukraine", "OFFICIAL_STATEMENT",
+         "Operation Spiderweb — aircraft reported hit", "Official claim for the entire operation.", SPIDERWEB_SOURCES[0]),
+        ("source_spiderweb_rferl_minimum", "Радіо Свобода", "United States", "INDEPENDENT_OSINT",
+         "Operation Spiderweb — independently verified minimum", "Visual verification published on 3 June 2025.", SPIDERWEB_SOURCES[1]),
+    ]
+    for source_id, publisher, country, kind, title, note, url in evidence:
+        records[source_id] = dict(sourceId=source_id, sourceName=title, publisher=publisher,
+                                  sourceType=kind, country=country, language="uk", reliabilityScore=4,
+                                  lastChecked="2026-11-20", usedInRecordsCount=1, sourceDescription=note,
+                                  allowedUse="Public citation with attribution.", reliabilityNote=note, sourceUrl=url)
+    catalog.update(sources=list(records.values()), recordCount=len(records))
+    serialized = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
+    for destination in (path, assets_dir / name):
+        destination.write_text(serialized, encoding="utf-8")
+
+
 def main() -> int:
     root = Path(__file__).resolve().parents[1]
     manual_path = root / "data" / "final" / "osint_events_manual_additions.json"
@@ -644,6 +659,7 @@ def main() -> int:
     ]
 
     new_events, special = build_payload()
+    sync_operation_sources(special_path.parent, special_asset_path.parent)
     manual["generatedAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     manual["sourceFile"] = "manual_additions_and_special_narrative_events"
     manual["events"] = kept + new_events

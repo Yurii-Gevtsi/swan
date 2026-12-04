@@ -5,8 +5,9 @@ Checks exactly what will be uploaded to hosting. ERRORS (exit 1) are problems
 that would break the app or lose data: unparseable JSON, missing manifest
 files, events missing required fields (the app's Moshi parser rejects the
 whole snapshot in that case), duplicate ids, malformed dates/coordinates, or
-a suspicious drop in event count, or Cyrillic mojibake (UTF-8 text that was
-mis-decoded as cp1251/latin-1, or unrecoverable U+FFFD chars). WARNINGS are
+a suspicious drop in event count, or text broken by an encoding error
+(mojibake: UTF-8 mis-decoded as cp1251/latin-1 or U+FFFD; or Cyrillic letters
+lost as "???"). WARNINGS are
 values outside the app's enum
 lists - such events display but do not match the corresponding filters.
 
@@ -38,34 +39,16 @@ APP_CATEGORIES = {
     "SANCTIONS_IMPACT", "OFFICIAL_STATEMENT", "ECONOMIC_INDICATOR_UPDATE",
     "MARITIME_ASSET_DISRUPTION", "MILITARY_ASSET_DISRUPTION", "NAVAL_VESSEL_DAMAGE",
     "NAVAL_VESSEL_LOSS", "SHADOW_FLEET_DISRUPTION", "SHADOW_FLEET_SANCTIONS",
-    "VESSEL_SEIZURE_OR_DETENTION", "VESSEL_DEREGISTRATION", "PORT_LOGISTICS_DISRUPTION",
+    "VESSEL_SEIZURE_OR_DETENTION", "VESSEL_DEREGISTRATION", "VESSEL_INSPECTION", "VESSEL_FINE",
+    "PORT_LOGISTICS_DISRUPTION",
     "ENERGY_EXPORT_DISRUPTION", "CORRECTION", "RETRACTION",
 }
 APP_SEVERITIES = {"LOW", "MEDIUM", "HIGH", "SYSTEMIC", "UNKNOWN"}
 
-# Signatures of UTF-8 text that was mis-decoded as cp1251/latin-1 (mojibake),
-# plus the unrecoverable replacement char. These byte pairs do not occur in
-# real Ukrainian/Russian prose, so any hit is a genuine encoding break. The
-# legitimate "В»"/"С»" (Cyrillic letter before a closing guillemet) is
-# deliberately excluded so real titles like «СПЛАВ» do not false-positive.
-_MOJI_AFTER_R_S = (
-    " ¤’‚„†‡…‰"
-    "ЎўЋ“”•–—"
-    "ѓѕџ™ЂЏ"
-)
-# UTF-8 text mis-decoded as cp1251/latin-1 (mojibake), plus the
-# unrecoverable replacement char U+FFFD. These pairs do not occur in real
-# Ukrainian/Russian prose. Legitimate "В»" (Cyrillic letter before a
-# closing guillemet, e.g. «СПЛАВ») is excluded to avoid false positives.
-MOJIBAKE = re.compile(
-    "[РС][" + _MOJI_AFTER_R_S + "]"
-    "|[ÐÃ][-¿]"
-    "|�"
-)
-
-
-def mojibake_hits(value):
-    return MOJIBAKE.findall(value or "")
+# Mojibake (UTF-8 read as cp1251/latin-1, U+FFFD) and letters lost as "???":
+# tools/text_integrity.py, shared by every gate that accepts or publishes text.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from text_integrity import text_damage  # noqa: E402
 
 
 errors = []
@@ -110,10 +93,12 @@ def validate_events(base, min_events):
                 errors.append(f"{label}: required field '{field}' is missing or null (app rejects the whole file)")
             elif field in NUMERIC_EVENT_FIELDS and not isinstance(value, (int, float)):
                 errors.append(f"{label}: '{field}' must be a number, got {type(value).__name__}")
-            elif isinstance(value, str) and mojibake_hits(value):
+        for field, value in event.items():
+            reason = text_damage(value)
+            if reason:
                 mojibake_count += 1
                 if mojibake_count <= 8:
-                    errors.append(f"{label}: '{field}' contains corrupted (mojibake) text: {value[:50]!r}")
+                    errors.append(f"{label}: '{field}' is corrupted text, {reason}: {value[:50]!r}")
         event_id = event.get("id")
         if event_id in seen_ids:
             errors.append(f"{label}: duplicate event id")
@@ -134,7 +119,7 @@ def validate_events(base, min_events):
             unknown_severities[severity] = unknown_severities.get(severity, 0) + 1
 
     if mojibake_count > 8:
-        errors.append(f"...and {mojibake_count - 8} more fields with corrupted (mojibake) text")
+        errors.append(f"...and {mojibake_count - 8} more fields with corrupted text")
 
     for value, count in sorted(unknown_categories.items()):
         warnings.append(f"category '{value}' is outside app enums ({count} events) - not matched by category filter")
@@ -163,7 +148,7 @@ def validate_events(base, min_events):
 
 
 def scan_mojibake(name, obj, limit=5):
-    """Recursively flag any mojibake-corrupted string in a loaded JSON tree."""
+    """Recursively flag any string broken by an encoding error in a loaded JSON tree."""
     found = [0]
 
     def walk(node):
@@ -173,10 +158,10 @@ def scan_mojibake(name, obj, limit=5):
         elif isinstance(node, list):
             for v in node:
                 walk(v)
-        elif isinstance(node, str) and mojibake_hits(node):
+        elif text_damage(node):
             found[0] += 1
             if found[0] <= limit:
-                errors.append(f"{name}: corrupted (mojibake) text: {node[:50]!r}")
+                errors.append(f"{name}: corrupted text, {text_damage(node)}: {node[:50]!r}")
 
     walk(obj)
     if found[0] > limit:
@@ -208,12 +193,15 @@ def main():
         for field in ("schemaVersion", "dataVersion", "generatedAt", "files"):
             if not manifest.get(field):
                 errors.append(f"manifest.json: '{field}' is missing or empty")
+        if "special_events_2022_2025.json" not in (manifest.get("files") or []):
+            errors.append("manifest.json: missing special operations snapshot")
         for name in manifest.get("files") or []:
             if not (base / name).is_file():
                 errors.append(f"manifest.json lists '{name}' but it is missing from the package")
 
     validate_events(base, args.min_events)
     validate_simple(base, "map_event_groups.json", "groups")
+    validate_simple(base, "special_events_2022_2025.json", "operations")
     validate_simple(base, "region_attack_totals_2026.json", "regions")
     validate_simple(base, "fuel_shortage_regions_2026.json", "regions", expected=83)
     validate_simple(base, "regional_budget_stress_2026.json", "regions", expected=83)

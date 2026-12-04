@@ -24,6 +24,7 @@ $siteDataDir = Join-Path $repoRoot 'site\data'
 $publishedFiles = @(
     'osint_events.json',
     'map_event_groups.json',
+    'special_events_2022_2025.json',
     'region_attack_totals_2026.json',
     'fuel_shortage_regions_2026.json',
     'regional_budget_stress_2026.json',
@@ -65,6 +66,19 @@ if ($SkipFinalize) {
 else {
     Write-Output 'Running finalize-data.ps1...'
     & (Join-Path $PSScriptRoot 'finalize-data.ps1')
+}
+
+# 2b. Record each region's state in the economic layers' history (fuel restrictions and
+# budgets are edited in place by every pipeline run; the region card lists the earlier
+# states), then validate both layers.
+Write-Output 'Recording the economic layers history...'
+& python -u (Join-Path $PSScriptRoot 'record-economic-history.py')
+if ($LASTEXITCODE -ne 0) {
+    throw "Recording the economic layers history failed (exit code $LASTEXITCODE)."
+}
+& python -u (Join-Path $PSScriptRoot 'validate-economic-snapshots.py')
+if ($LASTEXITCODE -ne 0) {
+    throw 'Economic snapshot validation FAILED - deploy aborted. Fix the reported issues and rerun.'
 }
 
 # 3. Copy app-ready JSON files to the hosting folder.
@@ -129,9 +143,18 @@ else {
     if ($LASTEXITCODE -ne 0) {
         throw 'Firebase CLI is not installed. Run: npm.cmd install --global firebase-tools'
     }
-    firebase.cmd deploy --only hosting
-    if ($LASTEXITCODE -ne 0) {
-        throw "firebase deploy failed with exit code $LASTEXITCODE"
+    # firebase looks for firebase.json in the current directory, and callers (the weekly
+    # runner, the agent) start this script from their own folders: deploy from the repo.
+    Push-Location $repoRoot
+    try {
+        firebase.cmd deploy --only hosting
+        $deployExit = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    if ($deployExit -ne 0) {
+        throw "firebase deploy failed with exit code $deployExit"
     }
     Write-Output 'Published. The app will pick up the new dataVersion on its next sync.'
 }

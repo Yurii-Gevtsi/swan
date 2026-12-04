@@ -355,7 +355,7 @@ function New-AppEvent {
         actor = if ($Record.actorAttribution -and $Record.actorAttribution.actor) { [string]$Record.actorAttribution.actor } elseif ($Record.actorAttribution) { [string]$Record.actorAttribution } elseif ($Record.attributedActor) { [string]$Record.attributedActor } else { 'UNKNOWN_ACTOR' }
         actorConfidence = 'DISCOVERY_ONLY'
         actorNote = if ($Record.requiresManualReview) { 'Imported discovery record; requires manual verification before production use.' } else { '' }
-        verificationStatus = if ($verificationStatus) { $verificationStatus } else { 'MEDIA_REPORTED_WITH_OFFICIAL_REFERENCE' }
+        verificationStatus = if ($verificationStatus) { $verificationStatus } elseif ($sourceIds -eq 'source_imported_dataset') { 'REPORTED' } else { 'MEDIA_REPORTED_WITH_OFFICIAL_REFERENCE' }
         severity = if ($severity) { $severity } else { 'UNKNOWN' }
         summaryEn = $summaryEn
         summaryUk = $summaryUk
